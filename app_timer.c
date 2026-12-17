@@ -610,7 +610,12 @@ app_timer_error_e app_timer_stop(app_timer_t *timer)
 #ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
                 _hw_model->set_timer_running(false);
 #endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
-                _configure_timer(_ticks_until_expiry(_running_timer_count, _active_timers.head));
+                app_timer_running_count_t ticks_until_expiry = _ticks_until_expiry(_running_timer_count,
+                                                                                   _active_timers.head);
+
+                /* If the new head timer should have already expired, configure the hardware
+                 * for 1 tick (never 0), so it is handled by the next app_timer_target_count_reached */
+                _configure_timer((0u == ticks_until_expiry) ? 1u : ticks_until_expiry);
 #ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
                 _hw_model->set_timer_running(true);
 #endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
