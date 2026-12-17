@@ -373,9 +373,12 @@ void app_timer_target_count_reached(void)
         if ((APP_TIMER_TYPE_REPEATING == type) && (TIMER_STATE_EXPIRED == state))
         {
             /* Timer is repeating, and was not-restarted or stopped by the handler,
-             * so must be re-inserted with a new start time */
+             * so must be re-inserted with a new start time. The new start time is the
+             * tick on which it expired, so it must also be positioned in the list
+             * relative to that same tick (not the current time, which also includes
+             * handler runtime), or it may be placed after timers that expire before it. */
             curr->start_counts = expiry_count;
-            _insert_active_timer(curr, _total_timer_counts());
+            _insert_active_timer(curr, expiry_count);
         }
     }
 
