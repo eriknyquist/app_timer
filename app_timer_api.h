@@ -39,7 +39,7 @@ extern "C" {
 #include <stdint.h>
 
 
-#define APP_TIMER_VERSION "v0.9.0"
+#define APP_TIMER_VERSION "v1.0.0"
 
 
 /**
