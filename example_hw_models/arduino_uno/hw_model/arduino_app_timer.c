@@ -31,26 +31,56 @@ extern "C" {
 #define HW_TIMER_MAX_COUNT      ((app_timer_count_t) 0xffffu)
 
 
-// Convert milliseconds to TIMER1 counts. Timer1 uses a 16MHz clock with a
-// prescaler of 1024, resulting in a tick rate of 15,625Hz
+/**
+ * TIMER1 tick rate; 16MHz clock with a prescaler of 1024, resulting in a tick rate of 15,625Hz
+ */
+#define HW_TIMER_TICK_FREQ      (HW_SYS_CLK_FREQ / 1024UL)
+
+
+/**
+ * Value most recently loaded into TCNT1 by _set_timer_period_counts
+ */
+static volatile uint16_t _preload = 0u;
+
+
+// Convert milliseconds to TIMER1 counts
 static app_timer_running_count_t _units_to_timer_counts(app_timer_period_t ms)
 {
-    return ((HW_SYS_CLK_FREQ / 1024UL / 100UL) * ms) / 10UL;
+    /* Use 64-bit math; (ms * tick rate) overflows 32 bits for periods over ~4.6 minutes,
+     * and dividing the tick rate down first would lose precision (15,625Hz is not a
+     * whole number of ticks per millisecond) */
+    uint64_t counts = (((uint64_t) ms) * HW_TIMER_TICK_FREQ) / 1000ULL;
+
+    // Saturate, rather than wrap, if the period is too long for app_timer_running_count_t
+    const app_timer_running_count_t max_counts = (app_timer_running_count_t) -1;
+    return (counts > (uint64_t) max_counts) ? max_counts : (app_timer_running_count_t) counts;
 }
 
 
 // Read the TIMER1 counter
 static app_timer_count_t _read_timer_counts(void)
 {
-    return TCNT1;
+    /* Return counts elapsed since the last preload, rather than the raw TCNT1 value. TCNT1
+     * overflows to 0 (not to the preload value) when the period elapses, so the raw value
+     * would jump backwards if read after the overflow but before the ISR has run (e.g. by
+     * app_timer_start/app_timer_stop with interrupts disabled). Counting from the preload
+     * value keeps the count continuous across the overflow. */
+    return (app_timer_count_t) ((uint16_t) (TCNT1 - _preload));
 }
 
 
 // Configure TIMER1 to overflow after a specific number of counts
 static void _set_timer_period_counts(app_timer_count_t counts)
 {
-    uint16_t preload = (HW_TIMER_MAX_COUNT + 1u) - counts;
+    uint16_t preload = (uint16_t) ((HW_TIMER_MAX_COUNT + 1UL) - counts);
+    _preload = preload;
     TCNT1 = preload;
+
+    /* Clear any overflow flag left over from the previous period. Timer1 keeps counting
+     * even while app_timer has it "stopped" (only the interrupt is disabled), so the flag
+     * may have been set long ago, and would otherwise trigger the ISR as soon as the
+     * interrupt is re-enabled, expiring the new head timer immediately. Writing a 1 clears it. */
+    TIFR1 = (1 << TOV1);
 }
 
 
