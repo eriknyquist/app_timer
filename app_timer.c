@@ -580,7 +580,12 @@ app_timer_error_e app_timer_stop(app_timer_t *timer)
         _remove_timer_from_list(&_active_timers, timer);
 
 #ifdef APP_TIMER_STATS_ENABLE
-        _stats.num_timers -= 1u;
+        /* Expired timers were already unlinked (and counted) by
+         * app_timer_target_count_reached, so only count active timers here */
+        if (TIMER_STATE_ACTIVE == state)
+        {
+            _stats.num_timers -= 1u;
+        }
 #endif // APP_TIMER_STATS_ENABLE
 
         // Clear state bits to set timer state to stopped
