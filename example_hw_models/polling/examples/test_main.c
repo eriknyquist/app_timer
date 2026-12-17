@@ -89,7 +89,7 @@ typedef struct
     uint32_t longest_timer_expirations;          ///< Number of timers t he longerst timer expired
     uint32_t longest_timer_expected_expirations; ///< Number of timers t he longerst timer expired
     uint32_t longest_timer_period_ms;            ///< Longest timer period in milliseconds
-    uint32_t longest_timer_error_us;             ///< Longest timer total accumulated error rate, in microseconds
+    int64_t longest_timer_error_us;              ///< Longest timer total accumulated error, in microseconds (negative = early)
 } test_results_summary_t;
 
 
@@ -340,17 +340,25 @@ static void _dump_test_results(test_results_summary_t *results)
         }
     }
 
-    results->average_avg_percent = sum_percent / ((double) results->total_actual_expirations);
-    results->average_avg_ms = sum_ms / ((double) results->total_actual_expirations);
+    // sum_percent and sum_ms hold one average per timer, so divide by number of timers (not expirations)
+    results->average_avg_percent = sum_percent / ((double) results->total_timers_with_expirations);
+    results->average_avg_ms = sum_ms / ((double) results->total_timers_with_expirations);
 
     // Grab the last timer in the table, which should have the longest period
     test_timer_t *longest = &_test_timers[NUM_TEST_TIMERS - 1u];
 
     // Calculate total accumulated timing error for this timer, based on first
-    // and last expiration timestamps
-    uint64_t period_us = longest->ms * 1000u;
-    uint64_t total_time_us = longest->last_us - longest->first_us;
-    uint32_t error_us = (uint32_t) (total_time_us % period_us);
+    // and last expiration timestamps. There are (expirations - 1) periods between the first
+    // and last expirations; the error is the difference between the measured and expected
+    // time for those periods (negative if the timer ran early, positive if it ran late)
+    int64_t error_us = 0;
+    if (longest->expirations > 1u)
+    {
+        int64_t period_us = ((int64_t) longest->ms) * 1000;
+        int64_t total_time_us = (int64_t) (longest->last_us - longest->first_us);
+        int64_t expected_time_us = ((int64_t) (longest->expirations - 1u)) * period_us;
+        error_us = total_time_us - expected_time_us;
+    }
 
     results->longest_timer_expirations = longest->expirations;
     results->longest_timer_expected_expirations = (total_time_ms - 1UL) / longest->ms;
@@ -381,7 +389,7 @@ int main(int argc, char *argv[])
         _test_timers[i].last_us = timing_usecs_elapsed();
         _test_timers[i].sum_diff_us = 0LL;
         _test_timers[i].highest_diff_us = 0LL;
-        _test_timers[i].lowest_diff_us = 0LL;
+        _test_timers[i].lowest_diff_us = INT64_MAX; // Any measured deviation will be lower than this
         _test_timers[i].expirations = 0UL;
         _test_timers[i].first = true;
 
@@ -420,7 +428,7 @@ int main(int argc, char *argv[])
         _test_timers[i].last_us = timing_usecs_elapsed();
         _test_timers[i].sum_diff_us = 0LL;
         _test_timers[i].highest_diff_us = 0LL;
-        _test_timers[i].lowest_diff_us = 0LL;
+        _test_timers[i].lowest_diff_us = INT64_MAX; // Any measured deviation will be lower than this
         _test_timers[i].expirations = 0UL;
         _test_timers[i].first = true;
 
@@ -570,5 +578,5 @@ int main(int argc, char *argv[])
     printf("- Longest timer period in milliseconds     : %u\n", results.longest_timer_period_ms);
     printf("- Longest timer expected expirations       : %u\n", results.longest_timer_expected_expirations);
     printf("- Longest timer expirations                : %u\n", results.longest_timer_expirations);
-    printf("- Longest timer error in microseconds      : %u\n\n", results.longest_timer_error_us);
+    printf("- Longest timer error in microseconds      : %"PRIi64"\n\n", results.longest_timer_error_us);
 }

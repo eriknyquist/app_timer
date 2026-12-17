@@ -38,7 +38,17 @@ uint64_t timing_usecs_elapsed(void)
         tick_value = tcounter.QuadPart;
     }
 
-    return (uint64_t) (tick_value / (_perf_freq / 1000000ULL));
+    if (0u == _perf_freq)
+    {
+        return 0u; // timing_init not called, or QueryPerformanceFrequency failed
+    }
+
+    /* Convert ticks to microseconds without dividing the frequency down first, which would
+     * truncate (e.g. 3.579545MHz -> 3 ticks per usec, ~19% error) or divide by 0 (< 1MHz).
+     * Split into whole seconds + remainder, so that ticks * 1000000 can't overflow. */
+    uint64_t secs = tick_value / _perf_freq;
+    uint64_t remainder_ticks = tick_value % _perf_freq;
+    return (secs * 1000000ULL) + ((remainder_ticks * 1000000ULL) / _perf_freq);
 #elif defined(__linux__)
     struct timeval timer = {.tv_sec=0LL, .tv_usec=0LL};
     (void) gettimeofday(&timer, NULL);
