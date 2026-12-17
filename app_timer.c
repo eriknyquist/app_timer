@@ -288,13 +288,27 @@ static void _configure_timer(app_timer_running_count_t total_counts)
 
 
 /**
+ * Returns the number of hardware timer/counter ticks elapsed since _counts_after_last_start
+ * was recorded.
+ *
+ * The subtraction is truncated to app_timer_count_t, so that it is correct even if the counter
+ * has wrapped: if app_timer_count_t is narrower than int (e.g. uint16_t), the operands are
+ * promoted to (signed) int, and the raw difference would be negative after a wrap.
+ */
+static inline app_timer_running_count_t _counts_since_last_start(void)
+{
+    app_timer_count_t ticks_elapsed = (app_timer_count_t) (_hw_model->read_timer_counts() - _counts_after_last_start);
+    return (app_timer_running_count_t) ticks_elapsed;
+}
+
+
+/**
  * Returns the total number of ticks elapsed since the first of the currently active
  * app_timer instances were started (Should return 0 when no app_timer instances are running)
  */
 static inline app_timer_running_count_t _total_timer_counts(void)
 {
-    app_timer_count_t ticks_elapsed = _hw_model->read_timer_counts() - _counts_after_last_start;
-    return _running_timer_count + ((app_timer_running_count_t) ticks_elapsed);
+    return _running_timer_count + _counts_since_last_start();
 }
 
 
@@ -318,7 +332,7 @@ void app_timer_target_count_reached(void)
 
     // Update _running_timer_count with ticks elapsed since last update
 #ifdef APP_TIMER_FREERUNNING_COUNTER
-    _running_timer_count += (_hw_model->read_timer_counts() - _counts_after_last_start);
+    _running_timer_count += _counts_since_last_start();
 #else
     _running_timer_count += (app_timer_running_count_t) _last_timer_period;
 #endif // APP_TIMER_FREERUNNING_COUNTER
@@ -391,7 +405,7 @@ void app_timer_target_count_reached(void)
     else
     {
         // Update running timer count with time taken to run expired handlers
-        _running_timer_count += (_hw_model->read_timer_counts() - _counts_after_last_start);
+        _running_timer_count += _counts_since_last_start();
 
         // Configure timer for the next expiration and re-start
         app_timer_running_count_t ticks_until_expiry = _ticks_until_expiry(_running_timer_count, _active_timers.head);
@@ -526,7 +540,7 @@ app_timer_error_e app_timer_start(app_timer_t *timer, app_timer_period_t time_fr
             /* If we've replaced another timer as the head timer, then we need to
              * update _running_timer_count with the number of ticks that have elapsed
              * for the previous head timer. */
-            _running_timer_count += (_hw_model->read_timer_counts() - _counts_after_last_start);
+            _running_timer_count += _counts_since_last_start();
         }
 
 #ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
@@ -609,7 +623,7 @@ app_timer_error_e app_timer_stop(app_timer_t *timer)
                  * _running_timer_count and re-configure counter (unless we're being called
                  * from inside app_timer_target_count_reached, which will re-config the counter
                  * as needed when it finishes). */
-                _running_timer_count += (_hw_model->read_timer_counts() - _counts_after_last_start);
+                _running_timer_count += _counts_since_last_start();
 #ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
                 _hw_model->set_timer_running(false);
 #endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
