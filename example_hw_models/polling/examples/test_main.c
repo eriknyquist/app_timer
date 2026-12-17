@@ -53,6 +53,7 @@ typedef struct
     app_timer_t timer;       ///< Timer instance
     uint32_t ms;             ///< Timer period in milliseconds
     uint64_t first_us;       ///< First timer expiration timestamp
+    uint64_t start_us;       ///< Timestamp when timer was started
     uint64_t last_us;        ///< Last timer expiration timestamp
     int64_t sum_diff_us;     ///< Sum of all differences between timer period and measured period
     int64_t lowest_diff_us;  ///< Lowest deviation seen (from timer period)
@@ -96,6 +97,8 @@ typedef struct
 static test_timer_t _test_timers[NUM_TEST_TIMERS] = {0};
 
 uint64_t _start_us = 0u;
+
+static uint64_t _stop_us = 0u;  ///< Timestamp when polling stopped (no expirations after this)
 
 
 #define NUMSUFFIXES (7)
@@ -208,6 +211,27 @@ static void _repeat_timer_callback(void *context)
 }
 
 
+/* If a timer was due less than this long before polling stopped, then it may or may not have
+ * expired before polling stopped (it may be that much late), so either count is accepted */
+#define EXPIRY_TOLERANCE_US (1000u)
+
+
+// Number of whole timer periods between when the timer was started and when polling stopped
+static uint64_t _expected_expirations(test_timer_t *t)
+{
+    return (_stop_us - t->start_us) / (((uint64_t) t->ms) * 1000u);
+}
+
+
+// Same as _expected_expirations, but not counting a period that ended within EXPIRY_TOLERANCE_US of the end
+static uint64_t _min_expected_expirations(test_timer_t *t)
+{
+    uint64_t elapsed_us = _stop_us - t->start_us;
+    elapsed_us = (elapsed_us > EXPIRY_TOLERANCE_US) ? (elapsed_us - EXPIRY_TOLERANCE_US) : 0u;
+    return elapsed_us / (((uint64_t) t->ms) * 1000u);
+}
+
+
 static void _dump_test_results(test_results_summary_t *results)
 {
     results->total_timers_with_expirations = 0u;
@@ -230,12 +254,20 @@ static void _dump_test_results(test_results_summary_t *results)
     results->highest_ms = 0.0f;
     results->lowest_ms = 99999999.0f;
 
-    uint64_t total_time_ms = TOTAL_TEST_TIME_SECONDS * 1000u;
 
     // Dump state for all single-shot timer instances
     for (uint32_t i = 0u; i < NUM_TEST_TIMERS; i++)
     {
-        uint64_t expected_expirations = (total_time_ms - 1UL) / _test_timers[i].ms;
+        // Number of whole periods between when this timer was started, and when polling stopped
+        uint64_t expected_expirations = _expected_expirations(&_test_timers[i]);
+
+        /* If the last period ended right at the end of the test, it is OK for the timer to
+         * have not expired yet for that period */
+        if ((_test_timers[i].expirations < expected_expirations) &&
+            (_test_timers[i].expirations >= _min_expected_expirations(&_test_timers[i])))
+        {
+            expected_expirations = _test_timers[i].expirations;
+        }
         results->total_expected_expirations += expected_expirations;
 
         // Check if number of expirations matches expected
@@ -361,7 +393,7 @@ static void _dump_test_results(test_results_summary_t *results)
     }
 
     results->longest_timer_expirations = longest->expirations;
-    results->longest_timer_expected_expirations = (total_time_ms - 1UL) / longest->ms;
+    results->longest_timer_expected_expirations = _expected_expirations(longest);
     results->longest_timer_period_ms = longest->ms;
     results->longest_timer_error_us = error_us;
 }
@@ -386,7 +418,8 @@ int main(int argc, char *argv[])
     for (uint32_t i = 0u; i < NUM_SINGLE_TIMERS; i++)
     {
         _test_timers[i].ms = period_ms;
-        _test_timers[i].last_us = timing_usecs_elapsed();
+        _test_timers[i].start_us = timing_usecs_elapsed();
+        _test_timers[i].last_us = _test_timers[i].start_us;
         _test_timers[i].sum_diff_us = 0LL;
         _test_timers[i].highest_diff_us = 0LL;
         _test_timers[i].lowest_diff_us = INT64_MAX; // Any measured deviation will be lower than this
@@ -425,7 +458,8 @@ int main(int argc, char *argv[])
     for (uint32_t i = NUM_SINGLE_TIMERS; i < NUM_TEST_TIMERS; i++)
     {
         _test_timers[i].ms = period_ms;
-        _test_timers[i].last_us = timing_usecs_elapsed();
+        _test_timers[i].start_us = timing_usecs_elapsed();
+        _test_timers[i].last_us = _test_timers[i].start_us;
         _test_timers[i].sum_diff_us = 0LL;
         _test_timers[i].highest_diff_us = 0LL;
         _test_timers[i].lowest_diff_us = INT64_MAX; // Any measured deviation will be lower than this
@@ -497,6 +531,7 @@ int main(int argc, char *argv[])
         }
     }
 
+    _stop_us = timing_usecs_elapsed();
     _log("test complete, stopping all timers...\n");
 
     // Stop all the timers

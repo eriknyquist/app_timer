@@ -24,4 +24,15 @@ How to run Arduino example sketch
    * ``example_hw_models/arduino_uno/hw_model/arduino_app_timer.c``
    * ``example_hw_models/arduino_uno/hw_model/arduino_app_timer.h``
 
+#. Optional, but recommended: this hardware model uses a continuous counter (TIMER1 is never
+   reset; each period is scheduled with a compare-match interrupt), so ``app_timer`` can keep
+   track of time without timers getting later over time, if the ``APP_TIMER_CONTINUOUS_COUNTER``
+   option is enabled. The Arduino IDE has no easy way to pass build options, so to enable it, add the
+   following line to the top of your copy of ``app_timer_api.h``, just after ``#define APP_TIMER_H``::
+
+       #define APP_TIMER_CONTINUOUS_COUNTER
+
+   (The hardware model also works without this option, but then a few counts are lost each time
+   the timer period is changed; see "Continuous counter" in the top-level ``README.rst``.)
+
 #. You can now compile/upload the sketch.

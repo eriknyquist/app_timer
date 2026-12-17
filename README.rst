@@ -46,6 +46,15 @@ Features / limitations
   then the overflow will be handled behind the scenes by the ``app_timer`` module and your timer handler function will
   still only be called after 72 hours.
 
+- Timing accuracy depends on the counter: by default, the hardware model is allowed to reset the
+  counter when a new period is set, so the time between ``app_timer`` reading the counter and the
+  counter restarting can't be measured, and is lost. This happens on every timer expiry, on every
+  ``app_timer_start`` that makes the new timer the next one to expire, and on every ``app_timer_stop``
+  that stops the next timer to expire, and it makes all running timers later by that much each time
+  (it adds up, for as long as any timers are running; time spent in timer handlers is counted, and
+  is not lost). If your counter can keep counting while a new period is set, define
+  ``APP_TIMER_CONTINUOUS_COUNTER`` (see `Continuous counter`_), and no time is lost.
+
 Getting started
 ---------------
 
@@ -73,20 +82,87 @@ Build options
 There are several preprocessor symbols you can define to change various things at compile time.
 The following sections provide some details about those options.
 
+Choosing a counter option
+=========================
+
+Two options describe how your counter behaves, so that ``app_timer`` can lose less time
+(or none) each time it handles an expiry or changes the counter period. They differ in *when*
+the counter keeps its count:
+
++-----------------------------------+--------------------------------------+-----------------------------------------------+
+| **Option**                        | **Counter keeps counting after it**  | **Counter keeps its value when a new period** |
+|                                   | **reaches the target count?**        | **is set (set_timer_period_counts)?**         |
++===================================+======================================+===============================================+
+| (neither; default)                | No (may stop or reset there)         | No (may be reset)                             |
++-----------------------------------+--------------------------------------+-----------------------------------------------+
+| ``APP_TIMER_FREERUNNING_COUNTER`` | **Yes**                              | No (may be reset)                             |
++-----------------------------------+--------------------------------------+-----------------------------------------------+
+| ``APP_TIMER_CONTINUOUS_COUNTER``  | **Yes**                              | **Yes**                                       |
++-----------------------------------+--------------------------------------+-----------------------------------------------+
+
+Despite its name, ``APP_TIMER_FREERUNNING_COUNTER`` does *not* require a counter that is never
+reset; only ``APP_TIMER_CONTINUOUS_COUNTER`` does. If your counter is never reset or stopped when a
+new period is set, use ``APP_TIMER_CONTINUOUS_COUNTER`` (which implies ``APP_TIMER_FREERUNNING_COUNTER``).
+If it keeps counting past the target count, but is reset when a new period is set, use
+``APP_TIMER_FREERUNNING_COUNTER``. Otherwise, use neither.
+
 Optimize for freerunning counter
 ================================
 
-By default, ``app_timer`` assumes that the counter is *not* free-running, and that the
-counter will stop counting and/or reset when the target count is reached. However,
-if this is not the case, and the counter you are using will continue to count normally
-once the target count is reached, then you can enable the following option to reduce
-overall timing jitter:
+By default, ``app_timer`` assumes that the counter stops counting and/or resets when the target
+count is reached, so when a timer expires, it adds the period that was set to its notion of
+elapsed time. Any time between the target count being reached and ``app_timer_target_count_reached``
+running (e.g. interrupt latency) is not counted, and is lost.
 
-+-----------------------------------+-------------------------------------------------+
-| **Symbol name**                   | **What you get if you define this symbol**      |
-+===================================+=================================================+
-| ``APP_TIMER_FREERUNNING_COUNTER`` | Optimization for freerunning counter is enabled |
-+-----------------------------------+-------------------------------------------------+
+If the counter you are using continues to count normally once the target count is reached, you can
+enable the following option, and ``app_timer`` will instead read the counter when a timer expires,
+so that the time until ``app_timer_target_count_reached`` runs is also counted.
+
+``hw_model->set_timer_period_counts`` may still reset the counter with this option, so ``app_timer``
+still has to re-read the counter after each new period is set, and the time between reading the
+counter and it restarting is still lost (see "Features / limitations"). If your counter is not reset
+when a new period is set, use ``APP_TIMER_CONTINUOUS_COUNTER`` instead (see `Continuous counter`_),
+so that no time is lost at all.
+
++-----------------------------------+------------------------------------------------------------------+
+| **Symbol name**                   | **What you get if you define this symbol**                       |
++===================================+==================================================================+
+| ``APP_TIMER_FREERUNNING_COUNTER`` | Time between the target count and the expiry handling is counted |
++-----------------------------------+------------------------------------------------------------------+
+
+Continuous counter
+==================
+
+By default, ``hw_model->set_timer_period_counts`` is allowed to reset the counter, which means
+``app_timer`` loses a few counts every time it changes the period (see "Features / limitations").
+If your counter keeps counting through ``hw_model->set_timer_period_counts``, without being reset or
+stopped (e.g. a free-running counter with a compare-match interrupt, where setting a new period
+just sets the compare value to the current count plus the period), then you can enable the following
+option, and ``app_timer`` will keep track of time without losing any counts, so timers don't get
+later over time.
+
+This is a stronger requirement than ``APP_TIMER_FREERUNNING_COUNTER`` (see `Choosing a counter option`_):
+that option only requires the counter to keep counting past the target count, and still allows it to
+be reset when a new period is set, so some time is still lost; this option requires that the counter is
+never reset, so the counter value ``app_timer`` last read stays valid, and no time is lost.
+
+With this option, the hardware model must meet these requirements:
+
+- ``hw_model->set_timer_period_counts(counts)`` generates the interrupt ``counts`` counts after it
+  is called, *without* changing the counter value.
+- ``hw_model->set_timer_running`` only enables/disables the interrupt (or, if it does stop the counter,
+  it doesn't change the counter value).
+- ``hw_model->read_timer_counts`` returns the counter value, which counts from 0 up to
+  ``hw_model->max_count``, and then wraps back around to 0.
+
+This option implies ``APP_TIMER_FREERUNNING_COUNTER`` and ``APP_TIMER_RECONFIG_WITHOUT_STOPPING``.
+Both example hardware models (``example_hw_models``) meet these requirements.
+
++----------------------------------+-------------------------------------------------------------+
+| **Symbol name**                  | **What you get if you define this symbol**                  |
++==================================+=============================================================+
+| ``APP_TIMER_CONTINUOUS_COUNTER`` | No counts are lost when the period is changed (no drift)    |
++----------------------------------+-------------------------------------------------------------+
 
 Enable app_timer_stats function
 ===============================

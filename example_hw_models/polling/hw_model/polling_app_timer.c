@@ -18,14 +18,22 @@ extern "C" {
 
 
 /**
- * 60 minutes in microseconds-- leaves a good 11 minutes of slack to ensure we don't overflow
- * a uint32 before the polling loop makes it around
+ * 60 minutes in microseconds; the longest period that will be configured. This leaves a good 11
+ * minutes of slack to ensure we don't overflow a uint32 before the polling loop makes it around
  */
 #define MAX_COUNT (60u * 60 * 1000u * 1000u)
 
 
-static app_timer_count_t _last_timer_counts = 0u;
-static app_timer_running_count_t _last_timer_usecs = 0u;
+/**
+ * This model implements a "continuous" counter (see APP_TIMER_CONTINUOUS_COUNTER): the counter
+ * value is microseconds since _init, wrapping from MAX_COUNT back to 0, and it is never stopped
+ * or reset; setting a period only records when that period started. This means app_timer can
+ * keep track of time without losing any ticks when the period is changed.
+ */
+static uint64_t _base_usecs = 0u;                ///< timing_usecs_elapsed() value at _init
+static app_timer_count_t _period_start = 0u;     ///< Counter value when the current period was set
+static app_timer_count_t _period_counts = 0u;    ///< Length of the current period, in counts
+static bool _running = false;                    ///< True if the counter is "running" (expiries enabled)
 
 
 static app_timer_running_count_t _units_to_timer_counts(app_timer_period_t ms)
@@ -36,25 +44,35 @@ static app_timer_running_count_t _units_to_timer_counts(app_timer_period_t ms)
 
 static app_timer_count_t _read_timer_counts(void)
 {
-    return (app_timer_count_t) (((app_timer_running_count_t) timing_usecs_elapsed()) - _last_timer_usecs);
+    uint64_t usecs = timing_usecs_elapsed() - _base_usecs;
+    return (app_timer_count_t) (usecs % (((uint64_t) MAX_COUNT) + 1u));
+}
+
+
+// Counts from one counter value to a later one, allowing for the counter wrapping at MAX_COUNT
+static app_timer_count_t _counts_between(app_timer_count_t from, app_timer_count_t to)
+{
+    return (to >= from) ? (to - from) : ((MAX_COUNT - from) + to + 1u);
 }
 
 
 static void _set_timer_period_counts(app_timer_count_t counts)
 {
-    _last_timer_counts = counts;
-    _last_timer_usecs = (app_timer_running_count_t) timing_usecs_elapsed();
+    _period_start = _read_timer_counts();
+    _period_counts = counts;
 }
 
 
 static void _set_timer_running(bool enabled)
 {
-    ; // Nothing needed here
+    _running = enabled;
 }
 
 
 static void _set_interrupts_enabled(bool enabled, app_timer_int_status_t *int_status)
 {
+    (void) enabled;
+    (void) int_status;
     ; // Nothing needed here
 }
 
@@ -63,6 +81,7 @@ static void _set_interrupts_enabled(bool enabled, app_timer_int_status_t *int_st
 static bool _init(void)
 {
     timing_init();
+    _base_usecs = timing_usecs_elapsed();
     return true;
 }
 
@@ -92,8 +111,7 @@ app_timer_error_e polling_app_timer_init(void)
  */
 void polling_app_timer_poll(void)
 {
-    app_timer_count_t now = _read_timer_counts();
-    if (now >= _last_timer_counts)
+    if (_running && (_counts_between(_period_start, _read_timer_counts()) >= _period_counts))
     {
         app_timer_target_count_reached();
     }

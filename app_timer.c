@@ -35,6 +35,20 @@ extern "C" {
 
 
 /**
+ * A continuous counter is also free-running, and must never be stopped just to set a new
+ * period (stopping it would lose the time it is stopped for), so it implies both options.
+ */
+#ifdef APP_TIMER_CONTINUOUS_COUNTER
+#ifndef APP_TIMER_FREERUNNING_COUNTER
+#define APP_TIMER_FREERUNNING_COUNTER
+#endif // APP_TIMER_FREERUNNING_COUNTER
+#ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
+#define APP_TIMER_RECONFIG_WITHOUT_STOPPING
+#endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
+#endif // APP_TIMER_CONTINUOUS_COUNTER
+
+
+/**
  * Bit mask and bit position for timer state
  */
 #define FLAGS_STATE_MASK (0x3u)
@@ -288,17 +302,38 @@ static void _configure_timer(app_timer_running_count_t total_counts)
 
 
 /**
+ * Returns the number of hardware timer/counter ticks from one counter value to a later one.
+ *
+ * The counter counts from 0 to _hw_model->max_count, and then wraps around to 0, so if the
+ * later value is smaller, the counter has wrapped in between. (This is computed explicitly,
+ * rather than by unsigned subtraction, because the counter may wrap at a smaller value than
+ * app_timer_count_t does, e.g. a 16-bit counter with a uint32_t app_timer_count_t, and because
+ * a uint16_t app_timer_count_t would be promoted to signed int by the subtraction.)
+ *
+ * @param from  Earlier counter value
+ * @param to    Later counter value
+ *
+ * @return Ticks elapsed from 'from' to 'to'
+ */
+static inline app_timer_running_count_t _counts_between(app_timer_count_t from, app_timer_count_t to)
+{
+    if (to >= from)
+    {
+        return (app_timer_running_count_t) (to - from);
+    }
+
+    // Counter wrapped from max_count back to 0
+    return ((app_timer_running_count_t) (_hw_model->max_count - from)) + ((app_timer_running_count_t) to) + 1u;
+}
+
+
+/**
  * Returns the number of hardware timer/counter ticks elapsed since _counts_after_last_start
  * was recorded.
- *
- * The subtraction is truncated to app_timer_count_t, so that it is correct even if the counter
- * has wrapped: if app_timer_count_t is narrower than int (e.g. uint16_t), the operands are
- * promoted to (signed) int, and the raw difference would be negative after a wrap.
  */
 static inline app_timer_running_count_t _counts_since_last_start(void)
 {
-    app_timer_count_t ticks_elapsed = (app_timer_count_t) (_hw_model->read_timer_counts() - _counts_after_last_start);
-    return (app_timer_running_count_t) ticks_elapsed;
+    return _counts_between(_counts_after_last_start, _hw_model->read_timer_counts());
 }
 
 
@@ -309,6 +344,61 @@ static inline app_timer_running_count_t _counts_since_last_start(void)
 static inline app_timer_running_count_t _total_timer_counts(void)
 {
     return _running_timer_count + _counts_since_last_start();
+}
+
+
+/**
+ * Adds the ticks elapsed since _counts_after_last_start to _running_timer_count, and makes
+ * the counter value just read the new _counts_after_last_start, using a single counter read
+ * for both so that no ticks are lost in between.
+ */
+static inline void _sync_running_count(void)
+{
+    app_timer_count_t now = _hw_model->read_timer_counts();
+    _running_timer_count += _counts_between(_counts_after_last_start, now);
+    _counts_after_last_start = now;
+}
+
+
+/**
+ * Brings _running_timer_count up to date, and configures the hardware timer/counter to
+ * expire when the head active timer is due. Must only be called when the active list is
+ * not empty, and the counter has been running since _counts_after_last_start was recorded.
+ *
+ * With APP_TIMER_CONTINUOUS_COUNTER, the counter keeps counting through set_timer_period_counts,
+ * so the counter value read by _sync_running_count stays a valid reference and no time is lost.
+ * Otherwise, the counter may be reset by set_timer_period_counts, so the time between reading
+ * the counter and it restarting from the new reference cannot be measured, and is lost.
+ *
+ * @return True if the head timer was already due (hardware configured for 1 tick instead)
+ */
+static bool _sync_and_configure_for_head(void)
+{
+    _sync_running_count();
+
+#ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
+    _hw_model->set_timer_running(false);
+#endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
+
+    app_timer_running_count_t ticks_until_expiry = _ticks_until_expiry(_running_timer_count, _active_timers.head);
+
+    /* If the head timer should have already expired (e.g. it expired while we were handling
+     * other expired timers), just configure the hardware for 1 tick (never 0), and the head
+     * timer will be handled in the next app_timer_target_count_reached call (although it does
+     * have the downside that the head timer will expire at least 1 tick late) */
+    bool expiry_overflow = (0u == ticks_until_expiry);
+    _configure_timer(expiry_overflow ? 1u : ticks_until_expiry);
+
+#ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
+    _hw_model->set_timer_running(true);
+#endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
+
+#ifndef APP_TIMER_CONTINUOUS_COUNTER
+    // Counter may have been reset by set_timer_period_counts, so take a new reference
+    _counts_after_last_start = _hw_model->read_timer_counts();
+#endif // APP_TIMER_CONTINUOUS_COUNTER
+
+    return expiry_overflow;
 }
 
 
@@ -332,12 +422,18 @@ void app_timer_target_count_reached(void)
 
     // Update _running_timer_count with ticks elapsed since last update
 #ifdef APP_TIMER_FREERUNNING_COUNTER
-    _running_timer_count += _counts_since_last_start();
+    // Counter kept counting past the target, so this also counts the interrupt latency
+    _sync_running_count();
 #else
     _running_timer_count += (app_timer_running_count_t) _last_timer_period;
 #endif // APP_TIMER_FREERUNNING_COUNTER
 
-    // Stop the timer counter, re-start it to time how long it takes to handle all expired timers
+    /* Configure the counter for the max. period, so that it can time how long it takes to
+     * handle all expired timers (without expiring again in the meantime) */
+#ifdef APP_TIMER_CONTINUOUS_COUNTER
+    // Counter is not reset, so the counter value read above remains the reference
+    _configure_timer(_hw_model->max_count);
+#else
 #ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
     _hw_model->set_timer_running(false);
 #endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
@@ -346,6 +442,7 @@ void app_timer_target_count_reached(void)
     _hw_model->set_timer_running(true);
 #endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
     _counts_after_last_start = _hw_model->read_timer_counts();
+#endif // APP_TIMER_CONTINUOUS_COUNTER
 
     // Remove all expired timers from the active list, and run their handlers
     while ((NULL != _active_timers.head) && (_ticks_until_expiry(expiry_count, _active_timers.head) == 0u))
@@ -404,31 +501,15 @@ void app_timer_target_count_reached(void)
     }
     else
     {
-        // Update running timer count with time taken to run expired handlers
-        _running_timer_count += _counts_since_last_start();
+        /* Update running timer count with time taken to run expired handlers, and
+         * configure timer for the next expiration */
+        bool expiry_overflow = _sync_and_configure_for_head();
 
-        // Configure timer for the next expiration and re-start
-        app_timer_running_count_t ticks_until_expiry = _ticks_until_expiry(_running_timer_count, _active_timers.head);
-
-        /* If the head timer should have already expired (it expired while we were handling
-         * other expired timers in the loop above), just configure the hardware for 1 tick,
-         * and the head timer will be handled in the next call (although it does have the downside
-         * that the head timer will expire at least 1 tick late) */
-        bool expiry_overflow = (ticks_until_expiry == 0u);
-
-#ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
-    _hw_model->set_timer_running(false);
-#endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
-
-        _configure_timer(expiry_overflow ? 1u : ticks_until_expiry);
 #ifdef APP_TIMER_STATS_ENABLE
         _stats.num_expiry_overflows += (uint32_t) expiry_overflow;
+#else
+        (void) expiry_overflow;
 #endif // APP_TIMER_STATS_ENABLE
-
-#ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
-        _hw_model->set_timer_running(true);
-#endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
-        _counts_after_last_start = _hw_model->read_timer_counts();
     }
 
     _hw_model->set_interrupts_enabled(true, &int_status);
@@ -537,28 +618,31 @@ app_timer_error_e app_timer_start(app_timer_t *timer, app_timer_period_t time_fr
     {
         if (!only_timer)
         {
-            /* If we've replaced another timer as the head timer, then we need to
-             * update _running_timer_count with the number of ticks that have elapsed
-             * for the previous head timer. */
-            _running_timer_count += _counts_since_last_start();
+            /* We've replaced another timer as the head timer; update _running_timer_count
+             * with the ticks that have elapsed for the previous head timer, and re-configure
+             * the counter for the new head timer */
+            (void) _sync_and_configure_for_head();
         }
-
-#ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
-        // We should stop the counter before re-configuring it
-        _hw_model->set_timer_running(false);
-#endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
-        _configure_timer(timer->total_counts);
-#ifdef APP_TIMER_RECONFIG_WITHOUT_STOPPING
-        /* Since we're not stopping/restarting the counter with each timer period,
-         * we may need to start the counter if this is the only active timer */
-        if (only_timer)
+        else
         {
+            // Only active timer; the counter is not running, so start it
+#if defined(APP_TIMER_CONTINUOUS_COUNTER)
+            /* Start the counter and take the reference count *before* setting the period, so
+             * that the time taken to set it can only make the timer expire late, never early */
             _hw_model->set_timer_running(true);
-        }
+            _counts_after_last_start = _hw_model->read_timer_counts();
+            _configure_timer(timer->total_counts);
+#elif defined(APP_TIMER_RECONFIG_WITHOUT_STOPPING)
+            _configure_timer(timer->total_counts);
+            _hw_model->set_timer_running(true);
+            _counts_after_last_start = _hw_model->read_timer_counts();
 #else
-        _hw_model->set_timer_running(true);
-#endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
-        _counts_after_last_start = _hw_model->read_timer_counts();
+            _hw_model->set_timer_running(false);
+            _configure_timer(timer->total_counts);
+            _hw_model->set_timer_running(true);
+            _counts_after_last_start = _hw_model->read_timer_counts();
+#endif // APP_TIMER_CONTINUOUS_COUNTER
+        }
     }
 
     _hw_model->set_interrupts_enabled(true, &int_status);
@@ -622,21 +706,9 @@ app_timer_error_e app_timer_stop(app_timer_t *timer)
                 /* Head timer removed, and there are more active timers. Need to update
                  * _running_timer_count and re-configure counter (unless we're being called
                  * from inside app_timer_target_count_reached, which will re-config the counter
-                 * as needed when it finishes). */
-                _running_timer_count += _counts_since_last_start();
-#ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
-                _hw_model->set_timer_running(false);
-#endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
-                app_timer_running_count_t ticks_until_expiry = _ticks_until_expiry(_running_timer_count,
-                                                                                   _active_timers.head);
-
-                /* If the new head timer should have already expired, configure the hardware
-                 * for 1 tick (never 0), so it is handled by the next app_timer_target_count_reached */
-                _configure_timer((0u == ticks_until_expiry) ? 1u : ticks_until_expiry);
-#ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
-                _hw_model->set_timer_running(true);
-#endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING
-                _counts_after_last_start = _hw_model->read_timer_counts();
+                 * as needed when it finishes). If the new head timer should have already
+                 * expired, the counter is configured for 1 tick (never 0). */
+                (void) _sync_and_configure_for_head();
             }
             else
             {

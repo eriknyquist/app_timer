@@ -219,7 +219,8 @@ typedef struct
     app_timer_running_count_t (*units_to_timer_counts)(app_timer_period_t time);
 
     /**
-     * Read the current hardware timer/counter counts
+     * Read the current hardware timer/counter counts. The counter must count up from 0 to
+     * #max_count, and then wrap around to 0.
      *
      * @return  Current hardware timer/counter counts
      */
@@ -228,8 +229,14 @@ typedef struct
     /**
      * Configure the hardware timer/counter to generate an interrupt after a specific number of counts
      *
+     * By default, this function may reset the counter value. If APP_TIMER_CONTINUOUS_COUNTER is
+     * defined, it must not: the counter must keep counting through this call (and through
+     * #set_timer_running), and the interrupt must be generated #counts counts after this call.
+     * That allows app_timer to keep track of time without losing any counts when the period is
+     * changed (see "Continuous counter" in README.rst).
+     *
      * @param counts  Number of counts after which a timer interrupt should be generated
-     *                (this will always be <= #max_count)
+     *                (this will always be >= 1 and <= #max_count)
      */
     void (*set_timer_period_counts)(app_timer_count_t counts);
 

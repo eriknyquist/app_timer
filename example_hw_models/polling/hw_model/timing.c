@@ -54,10 +54,21 @@ uint64_t timing_usecs_elapsed(void)
     (void) gettimeofday(&timer, NULL);
     return (uint64_t) ((timer.tv_sec * 1000000LL) + timer.tv_usec);
 #elif defined(ARDUINO)
-    // This will actually wrap at (2^32)-1, since micros() returns a 32-bit
-    // value. Make sure to use APP_TIMER_COUNT_UINT32 when using this polling
-    // model on arduino platforms.
-    return (uint64_t) micros();
+    /* micros() returns a 32-bit value, which wraps about every 71 minutes. Extend it to
+     * 64 bits by counting the wraps; this relies on this function being called at least
+     * once per wrap, which the polling loop does (and it is not safe to call from interrupts).
+     * Make sure to use APP_TIMER_COUNT_UINT32 when using this polling model on arduino platforms. */
+    static uint32_t last_micros = 0u;
+    static uint64_t wrapped_usecs = 0u;
+
+    uint32_t now = micros();
+    if (now < last_micros)
+    {
+        wrapped_usecs += (1ULL << 32);
+    }
+
+    last_micros = now;
+    return wrapped_usecs + (uint64_t) now;
 #else
 #error "Platform not supported"
 #endif // _WIN32

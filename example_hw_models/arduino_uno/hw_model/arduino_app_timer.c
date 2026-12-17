@@ -37,12 +37,6 @@ extern "C" {
 #define HW_TIMER_TICK_FREQ      (HW_SYS_CLK_FREQ / 1024UL)
 
 
-/**
- * Value most recently loaded into TCNT1 by _set_timer_period_counts
- */
-static volatile uint16_t _preload = 0u;
-
-
 // Convert milliseconds to TIMER1 counts
 static app_timer_running_count_t _units_to_timer_counts(app_timer_period_t ms)
 {
@@ -57,43 +51,48 @@ static app_timer_running_count_t _units_to_timer_counts(app_timer_period_t ms)
 }
 
 
+/*
+ * TIMER1 runs in normal mode, counting from 0 to 0xffff and wrapping back to 0, and is never
+ * written to or stopped. Each period is scheduled with the output compare A interrupt, by
+ * setting OCR1A to the current count plus the period. Because the counter is never reset,
+ * this is a "continuous" counter (see APP_TIMER_CONTINUOUS_COUNTER), so app_timer can keep
+ * track of time without losing any ticks when the period is changed.
+ */
+
+
 // Read the TIMER1 counter
 static app_timer_count_t _read_timer_counts(void)
 {
-    /* Return counts elapsed since the last preload, rather than the raw TCNT1 value. TCNT1
-     * overflows to 0 (not to the preload value) when the period elapses, so the raw value
-     * would jump backwards if read after the overflow but before the ISR has run (e.g. by
-     * app_timer_start/app_timer_stop with interrupts disabled). Counting from the preload
-     * value keeps the count continuous across the overflow. */
-    return (app_timer_count_t) ((uint16_t) (TCNT1 - _preload));
+    return (app_timer_count_t) TCNT1;
 }
 
 
-// Configure TIMER1 to overflow after a specific number of counts
+// Configure TIMER1 to generate a compare match interrupt after a specific number of counts
 static void _set_timer_period_counts(app_timer_count_t counts)
 {
-    uint16_t preload = (uint16_t) ((HW_TIMER_MAX_COUNT + 1UL) - counts);
-    _preload = preload;
-    TCNT1 = preload;
+    /* Wraps modulo 0x10000 along with the counter. app_timer calls this with interrupts
+     * disabled, and one TIMER1 tick is 1024 CPU cycles, so the counter can't move past
+     * the new compare value before it is written, even for a period of 1 count. */
+    OCR1A = (uint16_t) (TCNT1 + (uint16_t) counts);
 
-    /* Clear any overflow flag left over from the previous period. Timer1 keeps counting
+    /* Clear any compare match flag left over from the previous period. TIMER1 keeps counting
      * even while app_timer has it "stopped" (only the interrupt is disabled), so the flag
      * may have been set long ago, and would otherwise trigger the ISR as soon as the
      * interrupt is re-enabled, expiring the new head timer immediately. Writing a 1 clears it. */
-    TIFR1 = (1 << TOV1);
+    TIFR1 = (1 << OCF1A);
 }
 
 
-// Start/stop TIMER1 from counting
+// Enable/disable the TIMER1 compare match interrupt (the counter itself never stops)
 static void _set_timer_running(bool enabled)
 {
     if (enabled)
     {
-        TIMSK1 |= (1 << TOIE1); // enable timer overflow interrupt
+        TIMSK1 |= (1 << OCIE1A); // enable timer compare match A interrupt
     }
     else
     {
-        TIMSK1 &= ~(1 << TOIE1); // disable timer overflow interrupt
+        TIMSK1 &= ~(1 << OCIE1A); // disable timer compare match A interrupt
     }
 }
 
@@ -119,7 +118,8 @@ static bool _init(void)
 {
     app_timer_int_status_t int_status = 0u;
     _set_interrupts_enabled(false, &int_status);
-    TCCR1A = 0;
+    TIMSK1 = 0;  // No TIMER1 interrupts until app_timer enables them
+    TCCR1A = 0;  // Normal mode (the Arduino core sets TIMER1 up for PWM)
     TCCR1B = 0;
     TCCR1B |= (1 << CS12) | (1 << CS10); // 1024 prescaler
     _set_interrupts_enabled(true, &int_status);
@@ -128,7 +128,7 @@ static bool _init(void)
 
 
 // ISR for timer interrupt
-ISR(TIMER1_OVF_vect)
+ISR(TIMER1_COMPA_vect)
 {
     app_timer_target_count_reached();
 }
