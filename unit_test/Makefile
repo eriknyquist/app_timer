@@ -23,13 +23,13 @@ endif
 OUTPUT_DIR := build
 TEST_PROG := $(OUTPUT_DIR)/test_app_timer
 
-SRC_FILES := ../app_timer.c test_app_timer.c unity/src/unity.c
+SRC_FILES := app_timer_test_access.c test_app_timer.c unity/src/unity.c
 INCLUDES := -Iunity/src -I../
 CFLAGS := -Wall -std=c99
 
 .PHONY: clean test
 
-default: test
+default: all
 
 all: clean test
 

@@ -1,5 +1,6 @@
 #include "unity.h"
 #include "app_timer_api.h"
+#include "app_timer_test_access.h"
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -329,6 +330,9 @@ static void _cleanup_mock_funcs(app_timer_hw_model_t *curr_model, app_timer_hw_m
 
 void setUp(void)
 {
+    // Reset app_timer internal state, in case a previous test failed with timers still active
+    app_timer_test_reset();
+
     _init_callcount = 0u;
     _units_to_timer_counts_callcount = 0u;
     _read_timer_counts_callcount = 0u;
@@ -1145,7 +1149,6 @@ void test_app_timer_target_count_reached_multi_singleshot_diff_expiries(void)
     _set_timer_running_expect(true);
     _read_timer_counts_expect();
 
-    _read_timer_counts_expect();
     _set_timer_running_expect(false);
     _set_interrupts_enabled_expect(true);
 
@@ -1237,7 +1240,6 @@ void test_app_timer_target_count_reached_multi_singleshot_same_expiry(void)
     _set_timer_running_expect(true);
     _read_timer_counts_expect();
 
-    _read_timer_counts_expect();
     _set_timer_running_expect(false);
     _set_interrupts_enabled_expect(true);
 
@@ -1353,7 +1355,6 @@ void test_app_timer_target_count_reached_singleshot_period_gt_maxcount(void)
     _set_timer_running_expect(true);
     _read_timer_counts_expect();
 
-    _read_timer_counts_expect();
     _set_timer_running_expect(false);
     _set_interrupts_enabled_expect(true);
 
@@ -1954,7 +1955,7 @@ void test_app_timer_target_count_reached_repeating_inactive_when_stopped(void)
     TEST_ASSERT_FALSE(active2);
 
     // Restore valid values
-    _setup_mock_funcs(&_hw_model, &saved_model);
+    _cleanup_mock_funcs(&_hw_model, &saved_model);
 }
 
 
@@ -2452,7 +2453,6 @@ void test_app_timer_stop_single_shot_reconfig_for_new_head(void)
     _set_timer_running_expect(true);
     _read_timer_counts_expect();
 
-    _read_timer_counts_expect();
     _set_timer_running_expect(false);
     _set_interrupts_enabled_expect(true);
 
@@ -2545,7 +2545,6 @@ void test_app_timer_target_count_context_matches_expected(void)
     _set_timer_running_expect(true);
     _read_timer_counts_expect();
 
-    _read_timer_counts_expect();
     _set_timer_running_expect(false);
     _set_interrupts_enabled_expect(true);
 
@@ -2878,7 +2877,6 @@ void test_app_timer_create_repeating_to_single_in_handler(void)
     _read_timer_counts_expect();
 
     // Counter should be disabled this time, since no more active timers
-    _read_timer_counts_expect();
     _set_timer_running_expect(false);
     _set_interrupts_enabled_expect(true);
 
@@ -3006,7 +3004,6 @@ void test_app_timer_stop_repeating_inside_handler(void)
     _set_interrupts_enabled_expect(true);
 
     // Counter should be disabled this time, since no more active timers
-    _read_timer_counts_expect();
     _set_timer_running_expect(false);
     _set_interrupts_enabled_expect(true);
 
