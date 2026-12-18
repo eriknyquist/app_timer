@@ -10,6 +10,7 @@ ifeq ($(OS),Windows_NT)
     LD := $(BIN_DIR)/ld
     MKDIR := mkdir -p
     RMDIR := rm -rf
+    PYTHON := python
 else
     ifeq ($(shell uname -s),Linux)
 # Linux-specific vars
@@ -17,6 +18,7 @@ else
         LD := ld
         MKDIR := mkdir -p
         RMDIR := rm -rf
+        PYTHON := python3
     endif
 endif
 
@@ -27,6 +29,28 @@ SRC_FILES := app_timer_test_access.c test_app_timer.c unity/src/unity.c
 INCLUDES := -Iunity/src -I../
 CFLAGS := -Wall -std=c99
 
+# test_app_timer_options.c is built and run once for each of these build option combinations
+OPTIONS_SRC_FILES := app_timer_test_access.c test_app_timer_options.c unity/src/unity.c
+OPTIONS_CONFIGS := default stats freerunning continuous reconfig int_for_handler count16 wide
+OPTIONS_CFLAGS_default :=
+OPTIONS_CFLAGS_stats := -DAPP_TIMER_STATS_ENABLE
+OPTIONS_CFLAGS_freerunning := -DAPP_TIMER_FREERUNNING_COUNTER
+OPTIONS_CFLAGS_continuous := -DAPP_TIMER_CONTINUOUS_COUNTER
+OPTIONS_CFLAGS_reconfig := -DAPP_TIMER_RECONFIG_WITHOUT_STOPPING
+OPTIONS_CFLAGS_int_for_handler := -DAPP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
+OPTIONS_CFLAGS_count16 := -DAPP_TIMER_COUNT_UINT16
+OPTIONS_CFLAGS_wide := -DAPP_TIMER_CONTINUOUS_COUNTER -DAPP_TIMER_STATS_ENABLE \
+                       -DAPP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER -DAPP_TIMER_COUNT_UINT16 \
+                       -DAPP_TIMER_PERIOD_UINT64 -DAPP_TIMER_RUNNING_COUNT_UINT64 -DAPP_TIMER_INT_UINT64
+OPTIONS_PROGS := $(addprefix $(OUTPUT_DIR)/test_app_timer_options_,$(OPTIONS_CONFIGS))
+
+# Files that every test program is built from, so that a change to any of them rebuilds it
+COMMON_DEPS := ../app_timer.c ../app_timer_api.h app_timer_test_access.c app_timer_test_access.h \
+               unity/src/unity.c Makefile
+
+# Each test program's output is shown, and also saved to <program>.testresults to be summarized at the end
+TEST_RESULTS := $(addsuffix .testresults,$(TEST_PROG) $(OPTIONS_PROGS))
+
 .PHONY: clean test
 
 default: all
@@ -34,13 +58,36 @@ default: all
 all: clean test
 
 debug: CFLAGS += -g -O0
-debug: $(TEST_PROG)
+debug: test
 
-test: $(TEST_PROG)
+# Run every test program (even if some fail), then print the totals and the failed tests.
+# Fails if any test failed, or if a test program crashed before printing its results.
+test: $(TEST_RESULTS)
+	@unfinished=""; \
+	for f in $(TEST_RESULTS); do \
+		grep -qE '^[0-9]+ Tests [0-9]+ Failures' $$f || unfinished="$$unfinished $$f"; \
+	done; \
+	if [ -n "$$unfinished" ]; then \
+		echo "These test programs did not finish (crashed?), see their output:"; \
+		for f in $$unfinished; do echo "    $$f"; done; \
+		exit 1; \
+	fi
+	@$(PYTHON) unity/auto/unity_test_summary.py $(OUTPUT_DIR)/ ""
+	@if grep -q ':FAIL' $(TEST_RESULTS); then \
+		echo "Failed tests are in (full output of each build):"; \
+		grep -l ':FAIL' $(TEST_RESULTS) | sed 's/^/    /'; \
+		exit 1; \
+	fi
 
-$(TEST_PROG): $(OUTPUT_DIR)
-	$(GCC) $(CFLAGS) $(SRC_FILES) $(INCLUDES) -o $(TEST_PROG)
-	./$(TEST_PROG)
+$(TEST_RESULTS): %.testresults: %
+	@echo "Running $<"
+	@./$< 2>&1 | tee $@ || true
+
+$(TEST_PROG): test_app_timer.c $(COMMON_DEPS) | $(OUTPUT_DIR)
+	$(GCC) $(CFLAGS) $(SRC_FILES) $(INCLUDES) -o $@
+
+$(OPTIONS_PROGS): $(OUTPUT_DIR)/test_app_timer_options_%: test_app_timer_options.c $(COMMON_DEPS) | $(OUTPUT_DIR)
+	$(GCC) $(CFLAGS) $(OPTIONS_CFLAGS_$*) $(OPTIONS_SRC_FILES) $(INCLUDES) -o $@
 
 $(OUTPUT_DIR):
 	$(MKDIR) $(OUTPUT_DIR)

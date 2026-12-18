@@ -10,7 +10,8 @@
 /**
  * Reset app_timer's active timer list and running count, so that a unit test which
  * fails part-way through (leaving its timers in the active list) can't corrupt or
- * crash the tests that follow. Does not change the initialized state or hardware model.
+ * crash the tests that follow. Also resets the last configured period, the counter reference
+ * and (with APP_TIMER_STATS_ENABLE) the stats. Does not change the initialized state or hardware model.
  */
 void app_timer_test_reset(void);
 

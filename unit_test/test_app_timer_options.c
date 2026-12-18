@@ -1,0 +1,709 @@
+/**
+ * @file test_app_timer_options.c
+ *
+ * @brief Behavioural tests for app_timer, built once for each combination of build options
+ *        (see the Makefile). Unlike test_app_timer.c, which checks the exact sequence of hardware
+ *        model calls made by the default build, these tests drive app_timer with a simulated
+ *        timer/counter, and check *when* timer handlers run.
+ *
+ * The simulated counter behaves like the least capable counter that the build options allow:
+ *
+ * - Default: the counter stops when it reaches the target count, and is reset to 0 when a new
+ *   period is set.
+ * - APP_TIMER_FREERUNNING_COUNTER: the counter keeps counting past the target count, but is still
+ *   reset to 0 when a new period is set.
+ * - APP_TIMER_CONTINUOUS_COUNTER: the counter is never reset; setting a new period just sets the
+ *   compare value to the current count plus the period, and the counter wraps from max_count to 0.
+ *
+ * Time only passes when the test advances it (_sim_run_until), when a timer handler simulates its
+ * own runtime (_sim_consume), or, if _sim.read_cost is set, while app_timer reads the counter (to
+ * simulate the time it takes app_timer to run).
+ */
+
+#include "unity.h"
+#include "app_timer_api.h"
+#include "app_timer_test_access.h"
+
+#include <stdint.h>
+#include <stdbool.h>
+
+
+#define SIM_MAX_COUNT (0xFFFFu)
+#define SIM_MAX_COUNT_P1 (((uint64_t) SIM_MAX_COUNT) + 1u)
+
+#define MAX_FIRES (128u)
+
+
+// Simulated hardware timer/counter
+typedef struct
+{
+    uint64_t now;               // Absolute simulated time in ticks
+    app_timer_count_t count;    // Counter value
+    app_timer_count_t target;   // Counter value at which the interrupt fires
+    bool running;               // Counter enabled by set_timer_running
+    bool halted;                // Counter stopped at the target count (default build only)
+    bool armed;                 // Interrupt will fire when count reaches target
+    bool pending;               // Interrupt has fired, and is waiting to be handled
+    uint64_t pending_since;     // Time at which the pending interrupt fired
+    bool irq_enabled;           // Last value passed to set_interrupts_enabled
+    bool in_isr;                // True while app_timer_target_count_reached is being called
+    uint64_t latency;           // Ticks between the interrupt firing and the ISR running
+    uint64_t read_cost;         // Ticks that pass each time read_timer_counts is called
+    uint32_t stop_calls;        // Number of set_timer_running(false) calls
+} sim_t;
+
+static sim_t _sim;
+
+
+/**
+ * Advance the simulated counter by up to 'ticks' ticks, stopping early if the counter reaches
+ * the target count. Returns the number of ticks advanced.
+ */
+static uint64_t _sim_step(uint64_t ticks)
+{
+    uint64_t step = ticks;
+    bool hit = false;
+    bool counting = _sim.running && !_sim.halted;
+
+    if (counting && _sim.armed)
+    {
+        uint64_t to_target = (((uint64_t) _sim.target) + SIM_MAX_COUNT_P1 - ((uint64_t) _sim.count)) % SIM_MAX_COUNT_P1;
+        if (0u == to_target)
+        {
+            to_target = SIM_MAX_COUNT_P1;
+        }
+
+        if (to_target <= step)
+        {
+            step = to_target;
+            hit = true;
+        }
+    }
+
+    _sim.now += step;
+
+    if (counting)
+    {
+        _sim.count = (app_timer_count_t) ((((uint64_t) _sim.count) + step) % SIM_MAX_COUNT_P1);
+    }
+
+    if (hit)
+    {
+        _sim.armed = false;
+        _sim.pending = true;
+        _sim.pending_since = _sim.now;
+#if !defined(APP_TIMER_FREERUNNING_COUNTER) && !defined(APP_TIMER_CONTINUOUS_COUNTER)
+        _sim.halted = true;
+#endif
+    }
+
+    return step;
+}
+
+
+// Let 'ticks' ticks pass without handling interrupts (e.g. time spent inside app_timer, or in a handler)
+static void _sim_consume(uint64_t ticks)
+{
+    while (ticks > 0u)
+    {
+        ticks -= _sim_step(ticks);
+    }
+}
+
+
+// Let time pass up to absolute time 't', handling interrupts as they fire
+static void _sim_run_until(uint64_t t)
+{
+    for (;;)
+    {
+        if (_sim.pending && _sim.irq_enabled && (_sim.now >= (_sim.pending_since + _sim.latency)))
+        {
+            _sim.pending = false;
+            _sim.in_isr = true;
+            app_timer_target_count_reached();
+            _sim.in_isr = false;
+            continue;
+        }
+
+        if (_sim.now >= t)
+        {
+            break;
+        }
+
+        uint64_t ticks = t - _sim.now;
+
+        if (_sim.pending && ((_sim.pending_since + _sim.latency) > _sim.now))
+        {
+            uint64_t until_isr = (_sim.pending_since + _sim.latency) - _sim.now;
+            ticks = (until_isr < ticks) ? until_isr : ticks;
+        }
+
+        (void) _sim_step(ticks);
+    }
+}
+
+
+// Hardware model functions
+
+static bool _hw_init(void)
+{
+    return true;
+}
+
+static app_timer_running_count_t _hw_units_to_timer_counts(app_timer_period_t time)
+{
+    // 1 unit == 1 tick
+    return (app_timer_running_count_t) time;
+}
+
+static app_timer_count_t _hw_read_timer_counts(void)
+{
+    app_timer_count_t ret = _sim.count;
+    _sim_consume(_sim.read_cost);
+    return ret;
+}
+
+static void _hw_set_timer_period_counts(app_timer_count_t counts)
+{
+    TEST_ASSERT_TRUE_MESSAGE(counts > 0u, "set_timer_period_counts called with 0");
+    TEST_ASSERT_TRUE_MESSAGE(counts <= SIM_MAX_COUNT, "set_timer_period_counts called with more than max_count");
+
+#if defined(APP_TIMER_CONTINUOUS_COUNTER)
+    _sim.target = (app_timer_count_t) ((((uint64_t) _sim.count) + counts) % SIM_MAX_COUNT_P1);
+#else
+    _sim.count = 0u;
+    _sim.target = counts;
+#endif
+
+    _sim.halted = false;
+    _sim.armed = true;
+}
+
+static void _hw_set_timer_running(bool enabled)
+{
+    _sim.running = enabled;
+
+    if (!enabled)
+    {
+        _sim.stop_calls += 1u;
+    }
+}
+
+static void _hw_set_interrupts_enabled(bool enabled, app_timer_int_status_t *status)
+{
+    (void) status;
+    _sim.irq_enabled = enabled;
+}
+
+static app_timer_hw_model_t _hw_model =
+{
+    .max_count = SIM_MAX_COUNT,
+    .init = _hw_init,
+    .units_to_timer_counts = _hw_units_to_timer_counts,
+    .read_timer_counts = _hw_read_timer_counts,
+    .set_timer_period_counts = _hw_set_timer_period_counts,
+    .set_timer_running = _hw_set_timer_running,
+    .set_interrupts_enabled = _hw_set_interrupts_enabled
+};
+
+
+// A timer, plus a record of when its handler ran, and what the handler should do
+
+typedef struct
+{
+    app_timer_t timer;
+    uint64_t fire_times[MAX_FIRES];
+    bool irq_enabled_in_handler[MAX_FIRES];
+    uint32_t fire_count;
+    uint64_t handler_cost;   // Ticks the handler takes to run
+    bool stop_in_handler;    // Handler stops its own timer
+#ifdef APP_TIMER_STATS_ENABLE
+    app_timer_stats_t stats_in_handler;
+#endif // APP_TIMER_STATS_ENABLE
+} test_timer_t;
+
+
+static void _test_handler(void *context)
+{
+    test_timer_t *t = (test_timer_t *) context;
+
+    TEST_ASSERT_TRUE_MESSAGE(_sim.in_isr, "handler called outside of app_timer_target_count_reached");
+    TEST_ASSERT_TRUE_MESSAGE(t->fire_count < MAX_FIRES, "too many handler calls");
+
+    t->fire_times[t->fire_count] = _sim.now;
+    t->irq_enabled_in_handler[t->fire_count] = _sim.irq_enabled;
+    t->fire_count += 1u;
+
+#ifdef APP_TIMER_STATS_ENABLE
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&t->stats_in_handler));
+#endif // APP_TIMER_STATS_ENABLE
+
+    _sim_consume(t->handler_cost);
+
+    if (t->stop_in_handler)
+    {
+        TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stop(&t->timer));
+    }
+}
+
+
+static void _create(test_timer_t *t, app_timer_type_e type)
+{
+    *t = (test_timer_t) {0};
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_create(&t->timer, _test_handler, type));
+}
+
+
+static void _start(test_timer_t *t, app_timer_period_t period)
+{
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_start(&t->timer, period, t));
+}
+
+
+static void _stop(test_timer_t *t)
+{
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stop(&t->timer));
+}
+
+
+static void _init(void)
+{
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_init(&_hw_model));
+}
+
+
+void setUp(void)
+{
+    app_timer_test_reset();
+    _sim = (sim_t) {0};
+    _sim.irq_enabled = true;
+}
+
+
+void tearDown(void)
+{
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Tests for every build
+
+
+// A single-shot timer runs its handler once, on time
+void test_single_shot_fires_on_time(void)
+{
+    _init();
+    test_timer_t a;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+
+    _start(&a, 100u);
+    _sim_run_until(1000u);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(100u, a.fire_times[0]);
+}
+
+
+// A repeating timer runs its handler every period, on time, until it is stopped
+void test_repeating_fires_on_time(void)
+{
+    _init();
+    test_timer_t a;
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+
+    _start(&a, 100u);
+    _sim_run_until(1050u);
+    _stop(&a);
+    _sim_run_until(2000u);
+
+    TEST_ASSERT_EQUAL_UINT32(10u, a.fire_count);
+    for (uint32_t i = 0u; i < a.fire_count; i++)
+    {
+        TEST_ASSERT_EQUAL_UINT64((i + 1u) * 100u, a.fire_times[i]);
+    }
+}
+
+
+// A timer period longer than the counter's max_count is handled across several counter periods
+void test_period_longer_than_max_count(void)
+{
+    _init();
+    test_timer_t a;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+
+    _start(&a, 200000u);
+    _sim_run_until(300000u);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(200000u, a.fire_times[0]);
+}
+
+
+// Timers started at different times run their handlers in order of expiry, on time
+void test_multiple_timers_fire_in_order(void)
+{
+    _init();
+    test_timer_t a, b, c;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&c, APP_TIMER_TYPE_SINGLE_SHOT);
+
+    _start(&a, 300u);
+    _sim_run_until(10u);
+    _start(&b, 100u);   // New head timer
+    _sim_run_until(20u);
+    _start(&c, 200u);   // Goes between b and a
+    _sim_run_until(1000u);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, c.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(110u, b.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(220u, c.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(300u, a.fire_times[0]);
+}
+
+
+// Stopping the head timer re-configures the counter for the next one, which still fires on time
+void test_stop_head_timer(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+
+    _start(&a, 100u);
+    _start(&b, 300u);
+    _sim_run_until(50u);
+    _stop(&a);
+    _sim_run_until(1000u);
+
+    TEST_ASSERT_EQUAL_UINT32(0u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(300u, b.fire_times[0]);
+}
+
+
+/* If a handler runs past the expiry of the next timer, the next timer still runs (shortly
+ * after), and is counted in num_expiry_overflows */
+void test_next_timer_overdue_after_slow_handler(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    a.handler_cost = 10u;
+
+    _start(&a, 100u);
+    _start(&b, 105u);
+    _sim_run_until(1000u);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(100u, a.fire_times[0]);
+    // a's handler finishes at 110, then the counter is configured for 1 tick
+    TEST_ASSERT_EQUAL_UINT64(111u, b.fire_times[0]);
+
+#ifdef APP_TIMER_STATS_ENABLE
+    app_timer_stats_t stats;
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&stats));
+    TEST_ASSERT_EQUAL_UINT32(1u, stats.num_expiry_overflows);
+#endif // APP_TIMER_STATS_ENABLE
+}
+
+
+// Interrupts are enabled in timer handlers only with APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
+void test_interrupts_in_handler(void)
+{
+    _init();
+    test_timer_t a;
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+
+    _start(&a, 100u);
+    _sim_run_until(300u);
+    _stop(&a);
+
+    TEST_ASSERT_EQUAL_UINT32(3u, a.fire_count);
+    for (uint32_t i = 0u; i < a.fire_count; i++)
+    {
+#ifdef APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
+        TEST_ASSERT_TRUE(a.irq_enabled_in_handler[i]);
+#else
+        TEST_ASSERT_FALSE(a.irq_enabled_in_handler[i]);
+#endif // APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
+    }
+
+    // Interrupts are always left enabled when app_timer_target_count_reached returns
+    TEST_ASSERT_TRUE(_sim.irq_enabled);
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Tests for specific build options
+
+
+#if defined(APP_TIMER_FREERUNNING_COUNTER) || defined(APP_TIMER_CONTINUOUS_COUNTER)
+/* Interrupt latency (time between the target count and the ISR running) makes each expiry
+ * late, but is counted, so it doesn't make the following expiries any later */
+void test_freerunning_latency_not_lost(void)
+{
+    _init();
+    test_timer_t a;
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+    _sim.latency = 5u;
+
+    _start(&a, 100u);
+    _sim_run_until(1050u);
+    _stop(&a);
+
+    TEST_ASSERT_EQUAL_UINT32(10u, a.fire_count);
+    for (uint32_t i = 0u; i < a.fire_count; i++)
+    {
+        TEST_ASSERT_EQUAL_UINT64(((i + 1u) * 100u) + 5u, a.fire_times[i]);
+    }
+}
+#endif // APP_TIMER_FREERUNNING_COUNTER || APP_TIMER_CONTINUOUS_COUNTER
+
+
+#if defined(APP_TIMER_RECONFIG_WITHOUT_STOPPING) || defined(APP_TIMER_CONTINUOUS_COUNTER)
+// The counter is only stopped when there are no more active timers
+void test_reconfig_without_stopping(void)
+{
+    _init();
+    test_timer_t a, b, c;
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&c, APP_TIMER_TYPE_SINGLE_SHOT);
+    _sim.stop_calls = 0u;
+
+    _start(&a, 100u);
+    _start(&b, 1000u);
+    _sim_run_until(150u);
+    _start(&c, 10u);    // New head timer
+    _sim_run_until(170u);
+    _stop(&a);          // Stop head timer, b becomes head
+    _sim_run_until(500u);
+
+    TEST_ASSERT_EQUAL_UINT32(0u, _sim.stop_calls);
+
+    _sim_run_until(2000u);  // b expires, no more active timers
+
+    TEST_ASSERT_EQUAL_UINT32(1u, _sim.stop_calls);
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, c.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(160u, c.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(1000u, b.fire_times[0]);
+}
+#endif // APP_TIMER_RECONFIG_WITHOUT_STOPPING || APP_TIMER_CONTINUOUS_COUNTER
+
+
+#ifdef APP_TIMER_CONTINUOUS_COUNTER
+/* Time spent inside app_timer (here, 1 tick per counter read) can make an expiry late, but
+ * never early, and the lateness doesn't add up: a repeating timer doesn't drift, however many
+ * times the counter is re-configured for other timers */
+void test_continuous_counter_no_drift(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _sim.read_cost = 1u;
+
+    _start(&a, 100u);
+
+    for (uint64_t i = 0u; i < 100u; i++)
+    {
+        // Start b from main context, so that it replaces a as the head timer
+        _sim_run_until((i * 100u) + 50u);
+        _start(&b, 20u);
+    }
+
+    _sim_run_until(10050u);
+    _stop(&a);
+
+    TEST_ASSERT_EQUAL_UINT32(100u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(100u, b.fire_count);
+    for (uint32_t i = 0u; i < a.fire_count; i++)
+    {
+        uint64_t expected = (i + 1u) * 100u;
+        TEST_ASSERT_TRUE_MESSAGE(a.fire_times[i] >= expected, "timer expired early");
+        TEST_ASSERT_TRUE_MESSAGE(a.fire_times[i] <= (expected + 2u), "timer drifted");
+    }
+}
+
+
+// The counter wraps from max_count to 0 many times while a long timer is running
+void test_continuous_counter_wraps(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+
+    // Start the counter part-way through its range, so the first period wraps
+    _sim.count = SIM_MAX_COUNT - 10u;
+
+    _start(&a, 50000u);
+    _start(&b, 1000000u);
+    _sim_run_until(1000000u);
+    _stop(&a);
+
+    TEST_ASSERT_EQUAL_UINT32(20u, a.fire_count);
+    for (uint32_t i = 0u; i < a.fire_count; i++)
+    {
+        TEST_ASSERT_EQUAL_UINT64((i + 1u) * 50000u, a.fire_times[i]);
+    }
+
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(1000000u, b.fire_times[0]);
+}
+#endif // APP_TIMER_CONTINUOUS_COUNTER
+
+
+#if defined(APP_TIMER_RUNNING_COUNT_UINT64) && defined(APP_TIMER_PERIOD_UINT64)
+// Periods and running counts beyond 32 bits work with the 64-bit datatypes
+void test_period_longer_than_32_bits(void)
+{
+    _init();
+    test_timer_t a;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+
+    _start(&a, 5000000000ull);
+    _sim_run_until(6000000000ull);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(5000000000ull, a.fire_times[0]);
+}
+#endif // APP_TIMER_RUNNING_COUNT_UINT64 && APP_TIMER_PERIOD_UINT64
+
+
+#ifdef APP_TIMER_STATS_ENABLE
+// app_timer_stats returns an error before app_timer_init (must run before any other test)
+void test_stats_not_initialized(void)
+{
+    app_timer_stats_t stats;
+    TEST_ASSERT_EQUAL(APP_TIMER_INVALID_STATE, app_timer_stats(&stats));
+}
+
+
+void test_stats_null_param(void)
+{
+    _init();
+    TEST_ASSERT_EQUAL(APP_TIMER_NULL_PARAM, app_timer_stats(NULL));
+}
+
+
+// num_timers, num_timers_high_watermark and next_active_timer follow timers starting, expiring and stopping
+void test_stats_num_timers(void)
+{
+    _init();
+    test_timer_t a, b, c;
+    app_timer_stats_t stats;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&c, APP_TIMER_TYPE_SINGLE_SHOT);
+
+    _start(&c, 300u);
+    _start(&a, 100u);
+    _start(&b, 200u);
+
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&stats));
+    TEST_ASSERT_EQUAL_UINT32(3u, stats.num_timers);
+    TEST_ASSERT_EQUAL_UINT32(3u, stats.num_timers_high_watermark);
+    TEST_ASSERT_EQUAL_PTR(&a.timer, stats.next_active_timer);
+    TEST_ASSERT_FALSE(stats.inside_target_count_reached);
+
+    _sim_run_until(150u);   // a expires
+
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&stats));
+    TEST_ASSERT_EQUAL_UINT32(2u, stats.num_timers);
+    TEST_ASSERT_EQUAL_PTR(&b.timer, stats.next_active_timer);
+
+    _stop(&c);
+
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&stats));
+    TEST_ASSERT_EQUAL_UINT32(1u, stats.num_timers);
+
+    _sim_run_until(1000u);  // b expires
+
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&stats));
+    TEST_ASSERT_EQUAL_UINT32(0u, stats.num_timers);
+    TEST_ASSERT_EQUAL_UINT32(3u, stats.num_timers_high_watermark);
+    TEST_ASSERT_NULL(stats.next_active_timer);
+    TEST_ASSERT_EQUAL_UINT32(0u, stats.num_expiry_overflows);
+}
+
+
+/* A timer that stops itself in its handler was already unlinked (and counted) when it expired,
+ * so stopping it must not decrement num_timers again */
+void test_stats_timer_stopped_in_own_handler(void)
+{
+    _init();
+    test_timer_t a, b;
+    app_timer_stats_t stats;
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    a.stop_in_handler = true;
+
+    _start(&a, 100u);
+    _start(&b, 1000u);
+    _sim_run_until(500u);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_TRUE(a.stats_in_handler.inside_target_count_reached);
+    TEST_ASSERT_EQUAL_UINT32(1u, a.stats_in_handler.num_timers);
+
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&stats));
+    TEST_ASSERT_EQUAL_UINT32(1u, stats.num_timers);
+    TEST_ASSERT_EQUAL_PTR(&b.timer, stats.next_active_timer);
+
+    _sim_run_until(2000u);
+
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&stats));
+    TEST_ASSERT_EQUAL_UINT32(0u, stats.num_timers);
+}
+#endif // APP_TIMER_STATS_ENABLE
+
+
+int main(void)
+{
+    UNITY_BEGIN();
+
+#ifdef APP_TIMER_STATS_ENABLE
+    RUN_TEST(test_stats_not_initialized);  // Must run before app_timer_init is called
+#endif // APP_TIMER_STATS_ENABLE
+
+    RUN_TEST(test_single_shot_fires_on_time);
+    RUN_TEST(test_repeating_fires_on_time);
+    RUN_TEST(test_period_longer_than_max_count);
+    RUN_TEST(test_multiple_timers_fire_in_order);
+    RUN_TEST(test_stop_head_timer);
+    RUN_TEST(test_next_timer_overdue_after_slow_handler);
+    RUN_TEST(test_interrupts_in_handler);
+
+#if defined(APP_TIMER_FREERUNNING_COUNTER) || defined(APP_TIMER_CONTINUOUS_COUNTER)
+    RUN_TEST(test_freerunning_latency_not_lost);
+#endif
+
+#if defined(APP_TIMER_RECONFIG_WITHOUT_STOPPING) || defined(APP_TIMER_CONTINUOUS_COUNTER)
+    RUN_TEST(test_reconfig_without_stopping);
+#endif
+
+#ifdef APP_TIMER_CONTINUOUS_COUNTER
+    RUN_TEST(test_continuous_counter_no_drift);
+    RUN_TEST(test_continuous_counter_wraps);
+#endif
+
+#if defined(APP_TIMER_RUNNING_COUNT_UINT64) && defined(APP_TIMER_PERIOD_UINT64)
+    RUN_TEST(test_period_longer_than_32_bits);
+#endif
+
+#ifdef APP_TIMER_STATS_ENABLE
+    RUN_TEST(test_stats_null_param);
+    RUN_TEST(test_stats_num_timers);
+    RUN_TEST(test_stats_timer_stopped_in_own_handler);
+#endif
+
+    return UNITY_END();
+}
