@@ -51,7 +51,11 @@ COMMON_DEPS := ../app_timer.c ../app_timer_api.h app_timer_test_access.c app_tim
 # Each test program's output is shown, and also saved to <program>.testresults to be summarized at the end
 TEST_RESULTS := $(addsuffix .testresults,$(TEST_PROG) $(OPTIONS_PROGS))
 
-.PHONY: clean test
+# gcovr is used for coverage reports (pip install gcovr); override if it's not on your PATH
+GCOVR ?= gcovr
+COVERAGE_DIR := $(OUTPUT_DIR)/coverage
+
+.PHONY: clean test coverage coverage_report check_gcovr
 
 default: all
 
@@ -59,6 +63,27 @@ all: clean test
 
 debug: CFLAGS += -g -O0
 debug: test
+
+# Build every test program with coverage instrumentation, run them all, and report the
+# combined coverage of app_timer.c across all builds (each build only compiles some of
+# the #ifdef'd code, so only the combined coverage is meaningful). The report is shown
+# here, and written as browsable HTML to build/coverage/index.html.
+coverage: CFLAGS += --coverage -O0
+coverage: check_gcovr clean
+	@$(MAKE) --no-print-directory CFLAGS="$(CFLAGS)" test; status=$$?; \
+	$(MAKE) --no-print-directory coverage_report && exit $$status
+
+check_gcovr:
+	@command -v $(firstword $(GCOVR)) > /dev/null 2>&1 || { \
+		echo "gcovr not found. Install it ('sudo apt install gcovr' or 'pipx install gcovr'),"; \
+		echo "or give its location: make coverage GCOVR=/path/to/gcovr"; \
+		exit 1; }
+
+coverage_report: check_gcovr
+	@$(MKDIR) $(COVERAGE_DIR)
+	@$(GCOVR) $(OUTPUT_DIR) --root .. --filter ../app_timer.c --object-directory . \
+		--txt --print-summary --html-details $(COVERAGE_DIR)/index.html
+	@echo "HTML coverage report: $(COVERAGE_DIR)/index.html"
 
 # Run every test program (even if some fail), then print the totals and the failed tests.
 # Fails if any test failed, or if a test program crashed before printing its results.
