@@ -1,7 +1,5 @@
 # Hardware-agnostic application timer layer in C
 
-[API documentation](@ref app_timer_api.h)
-
 This is an "application timers" implementation in C, allowing you to use a single
 timer/counter source to drive an arbitrary number of timed events. `app_timer` provides
 a flexible abstraction for the timer/counter source used to measure time (referred to as
