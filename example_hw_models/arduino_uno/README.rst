@@ -33,6 +33,6 @@ How to run Arduino example sketch
        #define APP_TIMER_CONTINUOUS_COUNTER
 
    (The hardware model also works without this option, but then a few counts are lost each time
-   the timer period is changed; see "Continuous counter" in the top-level ``README.rst``.)
+   the timer period is changed; see "Continuous counter" in the top-level ``README.md``.)
 
 #. You can now compile/upload the sketch.

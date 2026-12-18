@@ -1,5 +1,5 @@
 /**
- * @file app_timer.c
+ * @file app_timer_api.h
  *
  * @author Erik K. Nyquist
  *
@@ -233,7 +233,7 @@ typedef struct
      * defined, it must not: the counter must keep counting through this call (and through
      * #set_timer_running), and the interrupt must be generated #counts counts after this call.
      * That allows app_timer to keep track of time without losing any counts when the period is
-     * changed (see "Continuous counter" in README.rst).
+     * changed (see "Continuous counter" in README.md).
      *
      * @param counts  Number of counts after which a timer interrupt should be generated
      *                (this will always be >= 1 and <= #max_count)
