@@ -89,6 +89,8 @@ Data Structures</h2></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structapp__timer__hw__model__t.html">app_timer_hw_model_t</a></td></tr>
 <tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:"><td class="memItemLeft" align="right" valign="top">struct &#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="structapp__timer__stats__t.html">app_timer_stats_t</a></td></tr>
+<tr class="separator:"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table><table class="memberdecls">
 <tr class="heading"><td colspan="2"><h2 class="groupheader"><a name="define-members"></a>
 Macros</h2></td></tr>
@@ -151,6 +153,8 @@ Functions</h2></td></tr>
 <tr class="separator:a17cf56d9d39a3e80e3cb033cd16d02bd"><td class="memSeparator" colspan="2">&#160;</td></tr>
 <tr class="memitem:a9c39a1c8a0d466fa2499bbe6b995da5f"><td class="memItemLeft" align="right" valign="top"><a class="el" href="app__timer__api_8h.html#a9660aa6bdca4f5ef286b464d1f2b50df">app_timer_error_e</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="app__timer__api_8h.html#a9c39a1c8a0d466fa2499bbe6b995da5f">app_timer_init</a> (<a class="el" href="structapp__timer__hw__model__t.html">app_timer_hw_model_t</a> *model)</td></tr>
 <tr class="separator:a9c39a1c8a0d466fa2499bbe6b995da5f"><td class="memSeparator" colspan="2">&#160;</td></tr>
+<tr class="memitem:ad3108dd5d25d3af0a8815820347f6f41"><td class="memItemLeft" align="right" valign="top"><a class="el" href="app__timer__api_8h.html#a9660aa6bdca4f5ef286b464d1f2b50df">app_timer_error_e</a>&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="app__timer__api_8h.html#ad3108dd5d25d3af0a8815820347f6f41">app_timer_stats</a> (<a class="el" href="structapp__timer__stats__t.html">app_timer_stats_t</a> *stats)</td></tr>
+<tr class="separator:ad3108dd5d25d3af0a8815820347f6f41"><td class="memSeparator" colspan="2">&#160;</td></tr>
 </table>
 <a name="details" id="details"></a><h2 class="groupheader">Detailed Description</h2>
 <div class="textblock"><p>Implements "application timers", allowing an arbitrary number of timed events to be driven by a single timer/counter source. </p>
@@ -517,6 +521,32 @@ Functions</h2></td></tr>
     <tr><td class="paramname">timer</td><td>Pointer to timer instance to start. Must have already been initialized by <a class="el" href="app__timer__api_8h.html#a21363e6b6584d80911b6a1ef1f5ed80e">app_timer_create</a>). </td></tr>
     <tr><td class="paramname">time_from_now</td><td>Timer expiration time, relative to now, in units determined by the hardware model in use (the units_to_timer_ticks function in the hardware model is responsible for converting this value to timer/counter ticks).</td></tr>
     <tr><td class="paramname">context</td><td>Optional pointer to pass to handler function when it is called.</td></tr>
+  </table>
+  </dd>
+</dl>
+<dl class="section return"><dt>Returns</dt><dd><a class="el" href="app__timer__api_8h.html#a9660aa6bdca4f5ef286b464d1f2b50dfa799174368736d77d79cc10f2539ed5ce" title="Operation successful.">APP_TIMER_OK</a> if successful </dd></dl>
+
+</div>
+</div>
+<a id="ad3108dd5d25d3af0a8815820347f6f41"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#ad3108dd5d25d3af0a8815820347f6f41">&#9670;&nbsp;</a></span>app_timer_stats()</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname"><a class="el" href="app__timer__api_8h.html#a9660aa6bdca4f5ef286b464d1f2b50df">app_timer_error_e</a> app_timer_stats </td>
+          <td>(</td>
+          <td class="paramtype"><a class="el" href="structapp__timer__stats__t.html">app_timer_stats_t</a> *&#160;</td>
+          <td class="paramname"><em>stats</em></td><td>)</td>
+          <td></td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+<p>Fetch information about the current state of app_timer</p>
+<dl class="params"><dt>Parameters</dt><dd>
+  <table class="params">
+    <tr><td class="paramname">stats</td><td>Pointer to location to store result</td></tr>
   </table>
   </dd>
 </dl>

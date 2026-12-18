@@ -21,10 +21,12 @@ var searchData=
   ['app_5ftimer_5frunning_5fcount_5ft_19',['app_timer_running_count_t',['../app__timer__api_8h.html#ae0627b160f97a66f7b72bc2227774504',1,'app_timer_api.h']]],
   ['app_5ftimer_5frunning_5fcount_5fuint32_20',['APP_TIMER_RUNNING_COUNT_UINT32',['../app__timer__api_8h.html#a764b7a01bb5e262ab5c9e6ca7a7918fa',1,'app_timer_api.h']]],
   ['app_5ftimer_5fstart_21',['app_timer_start',['../app__timer__api_8h.html#a81e4d171a0eb090eb495244c38e4c02a',1,'app_timer_api.h']]],
-  ['app_5ftimer_5fstop_22',['app_timer_stop',['../app__timer__api_8h.html#a9c8442792fcb23f3b0067018cb7f3b24',1,'app_timer_api.h']]],
-  ['app_5ftimer_5ft_23',['app_timer_t',['../app__timer__api_8h.html#a1aa9be102e77b44f0525ca9b309620f4',1,'app_timer_api.h']]],
-  ['app_5ftimer_5ftarget_5fcount_5freached_24',['app_timer_target_count_reached',['../app__timer__api_8h.html#a05716079fa67192c4ac77a9092c58860',1,'app_timer_api.h']]],
-  ['app_5ftimer_5ftype_5fe_25',['app_timer_type_e',['../app__timer__api_8h.html#af8953ad70955672ff44108dea2b1f3d2',1,'app_timer_api.h']]],
-  ['app_5ftimer_5ftype_5frepeating_26',['APP_TIMER_TYPE_REPEATING',['../app__timer__api_8h.html#af8953ad70955672ff44108dea2b1f3d2ab762f985b9fc40fc5eff4b71b1725a8e',1,'app_timer_api.h']]],
-  ['app_5ftimer_5ftype_5fsingle_5fshot_27',['APP_TIMER_TYPE_SINGLE_SHOT',['../app__timer__api_8h.html#af8953ad70955672ff44108dea2b1f3d2a216cff6a5239248417986dc38a15a223',1,'app_timer_api.h']]]
+  ['app_5ftimer_5fstats_22',['app_timer_stats',['../app__timer__api_8h.html#ad3108dd5d25d3af0a8815820347f6f41',1,'app_timer_api.h']]],
+  ['app_5ftimer_5fstats_5ft_23',['app_timer_stats_t',['../structapp__timer__stats__t.html',1,'']]],
+  ['app_5ftimer_5fstop_24',['app_timer_stop',['../app__timer__api_8h.html#a9c8442792fcb23f3b0067018cb7f3b24',1,'app_timer_api.h']]],
+  ['app_5ftimer_5ft_25',['app_timer_t',['../app__timer__api_8h.html#a1aa9be102e77b44f0525ca9b309620f4',1,'app_timer_api.h']]],
+  ['app_5ftimer_5ftarget_5fcount_5freached_26',['app_timer_target_count_reached',['../app__timer__api_8h.html#a05716079fa67192c4ac77a9092c58860',1,'app_timer_api.h']]],
+  ['app_5ftimer_5ftype_5fe_27',['app_timer_type_e',['../app__timer__api_8h.html#af8953ad70955672ff44108dea2b1f3d2',1,'app_timer_api.h']]],
+  ['app_5ftimer_5ftype_5frepeating_28',['APP_TIMER_TYPE_REPEATING',['../app__timer__api_8h.html#af8953ad70955672ff44108dea2b1f3d2ab762f985b9fc40fc5eff4b71b1725a8e',1,'app_timer_api.h']]],
+  ['app_5ftimer_5ftype_5fsingle_5fshot_29',['APP_TIMER_TYPE_SINGLE_SHOT',['../app__timer__api_8h.html#af8953ad70955672ff44108dea2b1f3d2a216cff6a5239248417986dc38a15a223',1,'app_timer_api.h']]]
 ];
