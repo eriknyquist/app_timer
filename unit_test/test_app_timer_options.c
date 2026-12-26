@@ -50,6 +50,7 @@ typedef struct
     uint64_t latency;           // Ticks between the interrupt firing and the ISR running
     uint64_t read_cost;         // Ticks that pass each time read_timer_counts is called
     uint32_t stop_calls;        // Number of set_timer_running(false) calls
+    void (*other_isr)(void);    // Another pending interrupt, runs once when interrupts are next enabled
 } sim_t;
 
 static sim_t _sim;
@@ -193,6 +194,13 @@ static void _hw_set_interrupts_enabled(bool enabled, app_timer_int_status_t *sta
 {
     (void) status;
     _sim.irq_enabled = enabled;
+
+    if (enabled && (NULL != _sim.other_isr))
+    {
+        void (*isr)(void) = _sim.other_isr;
+        _sim.other_isr = NULL;
+        isr();
+    }
 }
 
 static app_timer_hw_model_t _hw_model =
@@ -217,6 +225,7 @@ typedef struct
     uint32_t fire_count;
     uint64_t handler_cost;   // Ticks the handler takes to run
     bool stop_in_handler;    // Handler stops its own timer
+    void (*raise_in_handler)(void);  // Other interrupt that becomes pending at the end of the handler
 #ifdef APP_TIMER_STATS_ENABLE
     app_timer_stats_t stats_in_handler;
 #endif // APP_TIMER_STATS_ENABLE
@@ -243,6 +252,11 @@ static void _test_handler(void *context)
     if (t->stop_in_handler)
     {
         TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stop(&t->timer));
+    }
+
+    if (NULL != t->raise_in_handler)
+    {
+        _sim.other_isr = t->raise_in_handler;
     }
 }
 
@@ -409,6 +423,90 @@ void test_next_timer_overdue_after_slow_handler(void)
     TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&stats));
     TEST_ASSERT_EQUAL_UINT32(1u, stats.num_expiry_overflows);
 #endif // APP_TIMER_STATS_ENABLE
+}
+
+
+// Timer used by the simulated interrupts below
+static test_timer_t *_isr_timer = NULL;
+
+static void _isr_start_timer(void)
+{
+    _start(_isr_timer, 50u);
+}
+
+static void _isr_stop_timer(void)
+{
+    _stop(_isr_timer);
+}
+
+
+/* An interrupt that was waiting for app_timer_target_count_reached runs as soon as interrupts
+ * are enabled at the end of it. If it starts a timer when no others are active, the counter
+ * must be started again, so that the timer (and any started after it) fires on time */
+void test_start_from_pending_interrupt_only_timer(void)
+{
+    _init();
+    test_timer_t a, b, c;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&c, APP_TIMER_TYPE_SINGLE_SHOT);
+    a.raise_in_handler = _isr_start_timer;
+    _isr_timer = &b;
+
+    _start(&a, 100u);
+    _sim_run_until(1000u);
+    _start(&c, 1000u);
+    _sim_run_until(5000u);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, c.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(150u, b.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(2000u, c.fire_times[0]);
+}
+
+
+// As above, but the new timer replaces another active timer as the next one to expire
+void test_start_from_pending_interrupt_new_head_timer(void)
+{
+    _init();
+    test_timer_t a, b, c;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&c, APP_TIMER_TYPE_SINGLE_SHOT);
+    a.raise_in_handler = _isr_start_timer;
+    _isr_timer = &b;
+
+    _start(&a, 100u);
+    _start(&c, 10000u);
+    _sim_run_until(20000u);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, c.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(150u, b.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(10000u, c.fire_times[0]);
+}
+
+
+// As above, but the interrupt stops the last active timer, which must stop the counter
+void test_stop_from_pending_interrupt(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    a.raise_in_handler = _isr_stop_timer;
+    _isr_timer = &b;
+
+    _start(&a, 100u);
+    _start(&b, 10000u);
+    _sim_run_until(200u);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_FALSE(_sim.running);
+
+    _sim_run_until(20000u);
+    TEST_ASSERT_EQUAL_UINT32(0u, b.fire_count);
 }
 
 
@@ -750,6 +848,9 @@ int main(void)
     RUN_TEST(test_multiple_timers_fire_in_order);
     RUN_TEST(test_stop_head_timer);
     RUN_TEST(test_next_timer_overdue_after_slow_handler);
+    RUN_TEST(test_start_from_pending_interrupt_only_timer);
+    RUN_TEST(test_start_from_pending_interrupt_new_head_timer);
+    RUN_TEST(test_stop_from_pending_interrupt);
     RUN_TEST(test_interrupts_in_handler);
 
 #if defined(APP_TIMER_FREERUNNING_COUNTER) || defined(APP_TIMER_CONTINUOUS_COUNTER)

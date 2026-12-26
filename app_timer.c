@@ -539,9 +539,12 @@ void app_timer_target_count_reached(void)
 #endif // APP_TIMER_STATS_ENABLE
     }
 
-    _hw_model->set_interrupts_enabled(true, &int_status);
-
+    /* Must be cleared before enabling interrupts; a pending interrupt may run as soon as they
+     * are enabled, and if it calls app_timer_start or app_timer_stop, then they must configure
+     * the counter themselves, since we have already finished doing that here. */
     _inside_target_count_reached = false;
+
+    _hw_model->set_interrupts_enabled(true, &int_status);
 }
 
 
