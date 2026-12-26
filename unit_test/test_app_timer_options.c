@@ -51,6 +51,7 @@ typedef struct
     uint64_t read_cost;         // Ticks that pass each time read_timer_counts is called
     uint32_t stop_calls;        // Number of set_timer_running(false) calls
     void (*other_isr)(void);    // Another pending interrupt, runs once when interrupts are next enabled
+    void (*convert_isr)(void);  // Another interrupt, runs once during the next units_to_timer_counts call
 } sim_t;
 
 static sim_t _sim;
@@ -153,6 +154,13 @@ static bool _hw_init(void)
 
 static app_timer_running_count_t _hw_units_to_timer_counts(app_timer_period_t time)
 {
+    if (_sim.irq_enabled && (NULL != _sim.convert_isr))
+    {
+        void (*isr)(void) = _sim.convert_isr;
+        _sim.convert_isr = NULL;
+        isr();
+    }
+
     // 1 unit == 1 tick
     return (app_timer_running_count_t) time;
 }
@@ -510,6 +518,69 @@ void test_stop_from_pending_interrupt(void)
 }
 
 
+/* Start timer a with the given period, but with an interrupt that starts it first (with a period
+ * of 50) part-way through the app_timer_start call, while timer b is already active. The
+ * interrupt's app_timer_start call wins, and the other one must have no effect; in particular, it
+ * must not insert the timer into the active list a second time, which would corrupt the list. */
+static void _check_start_interrupted_by_start(app_timer_period_t a_period, app_timer_period_t b_period)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _isr_timer = &a;
+
+    _start(&b, b_period);
+    _sim.convert_isr = _isr_start_timer;
+    _start(&a, a_period);
+
+    TEST_ASSERT_NULL_MESSAGE(_sim.convert_isr, "simulated interrupt did not run");
+    TEST_ASSERT_TRUE(_sim.irq_enabled);
+
+    // Each timer is linked to the other one only, in order of expiry
+    app_timer_t *first = (b_period < 50u) ? &b.timer : &a.timer;
+    app_timer_t *second = (b_period < 50u) ? &a.timer : &b.timer;
+    TEST_ASSERT_NULL(first->previous);
+    TEST_ASSERT_EQUAL_PTR(second, first->next);
+    TEST_ASSERT_EQUAL_PTR(first, second->previous);
+    TEST_ASSERT_NULL(second->next);
+
+#ifdef APP_TIMER_STATS_ENABLE
+    app_timer_stats_t stats;
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&stats));
+    TEST_ASSERT_EQUAL_UINT32(2u, stats.num_timers);
+#endif // APP_TIMER_STATS_ENABLE
+
+    _sim_run_until(1000u);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(50u, a.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(b_period, b.fire_times[0]);
+}
+
+
+// Inserting a again would put it before b as well as after it, making the list a ring
+void test_start_interrupted_by_start_shorter_period(void)
+{
+    _check_start_interrupted_by_start(20u, 30u);
+}
+
+
+// Inserting a again would move it from before b to after it, dropping b from the list
+void test_start_interrupted_by_start_longer_period(void)
+{
+    _check_start_interrupted_by_start(100u, 60u);
+}
+
+
+// Inserting a again would link it to itself
+void test_start_interrupted_by_start_same_period(void)
+{
+    _check_start_interrupted_by_start(50u, 60u);
+}
+
+
 // Interrupts are enabled in timer handlers only with APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
 void test_interrupts_in_handler(void)
 {
@@ -851,6 +922,9 @@ int main(void)
     RUN_TEST(test_start_from_pending_interrupt_only_timer);
     RUN_TEST(test_start_from_pending_interrupt_new_head_timer);
     RUN_TEST(test_stop_from_pending_interrupt);
+    RUN_TEST(test_start_interrupted_by_start_shorter_period);
+    RUN_TEST(test_start_interrupted_by_start_longer_period);
+    RUN_TEST(test_start_interrupted_by_start_same_period);
     RUN_TEST(test_interrupts_in_handler);
 
 #if defined(APP_TIMER_FREERUNNING_COUNTER) || defined(APP_TIMER_CONTINUOUS_COUNTER)

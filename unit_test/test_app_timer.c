@@ -720,7 +720,10 @@ void test_app_timer_start_repeating_already_started(void)
     TEST_ASSERT_EQUAL_INT(APP_TIMER_OK, app_timer_is_active(&t, &active));
     TEST_ASSERT_TRUE(active);
 
-    // Second call, no expectations this time
+    // Second call, should only check the timer state (with interrupts disabled)
+    _units_to_timer_counts_expect(1000u);
+    _set_interrupts_enabled_expect(false);
+    _set_interrupts_enabled_expect(true);
     TEST_ASSERT_EQUAL_INT(APP_TIMER_OK, app_timer_start(&t, 1000u, NULL));
 
     // Timer should still be active
@@ -772,7 +775,10 @@ void test_app_timer_start_single_shot_already_started(void)
     TEST_ASSERT_EQUAL_INT(APP_TIMER_OK, app_timer_is_active(&t, &active));
     TEST_ASSERT_TRUE(active);
 
-    // Second call, no expectations this time
+    // Second call, should only check the timer state (with interrupts disabled)
+    _units_to_timer_counts_expect(1000u);
+    _set_interrupts_enabled_expect(false);
+    _set_interrupts_enabled_expect(true);
     TEST_ASSERT_EQUAL_INT(APP_TIMER_OK, app_timer_start(&t, 1000u, NULL));
 
     // Timer should still be active

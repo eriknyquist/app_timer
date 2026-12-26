@@ -601,21 +601,23 @@ app_timer_error_e app_timer_start(app_timer_t *timer, app_timer_period_t time_fr
         return APP_TIMER_INVALID_PARAM;
     }
 
-    // Read timer state
-    _timer_state_e state = (_timer_state_e) ((timer->flags & FLAGS_STATE_MASK) >> FLAGS_STATE_POS);
-
-    if (TIMER_STATE_ACTIVE == state)
-    {
-        // Timer is already active
-        return APP_TIMER_OK;
-    }
-
     app_timer_running_count_t total_counts = _hw_model->units_to_timer_counts(time_from_now);
 
     /* Disable interrupts, don't want another app_timer function being called from ISR
      * context to interrupt modification of the list of active timers */
     app_timer_int_status_t int_status = 0u;
     _hw_model->set_interrupts_enabled(false, &int_status);
+
+    /* Read timer state. Must be done with interrupts disabled, otherwise an interrupt could
+     * start this timer after we read it, and it would be inserted into the list twice */
+    _timer_state_e state = (_timer_state_e) ((timer->flags & FLAGS_STATE_MASK) >> FLAGS_STATE_POS);
+
+    if (TIMER_STATE_ACTIVE == state)
+    {
+        // Timer is already active
+        _hw_model->set_interrupts_enabled(true, &int_status);
+        return APP_TIMER_OK;
+    }
 
     timer->context = context;
     timer->total_counts = total_counts;
