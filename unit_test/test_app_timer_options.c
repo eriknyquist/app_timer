@@ -462,6 +462,58 @@ void test_freerunning_latency_not_lost(void)
         TEST_ASSERT_EQUAL_UINT64(((i + 1u) * 100u) + 5u, a.fire_times[i]);
     }
 }
+
+
+/* A timer longer than max_count doesn't lose whole turns of the counter when each expiry is
+ * handled late, whether by a single count or by almost half a turn */
+void test_freerunning_long_period_with_latency(void)
+{
+    static const uint64_t latencies[] = {1u, 2u, 100u, 30000u};
+
+    _init();
+
+    for (uint32_t i = 0u; i < (sizeof(latencies) / sizeof(latencies[0])); i++)
+    {
+        setUp();
+        test_timer_t a;
+        _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+        _sim.latency = latencies[i];
+
+        _start(&a, 200000u);
+        _sim_run_until(400000u);
+
+        TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+        TEST_ASSERT_EQUAL_UINT64(200000u + latencies[i], a.fire_times[0]);
+    }
+}
+
+
+/* A repeating timer with a period of (or just under) max_count, so that the latency takes it
+ * past a whole turn of the counter, still expires every period */
+void test_freerunning_period_near_max_count_with_latency(void)
+{
+    static const app_timer_period_t periods[] = {SIM_MAX_COUNT - 5u, SIM_MAX_COUNT, SIM_MAX_COUNT + 1u};
+
+    _init();
+
+    for (uint32_t i = 0u; i < (sizeof(periods) / sizeof(periods[0])); i++)
+    {
+        setUp();
+        test_timer_t a;
+        _create(&a, APP_TIMER_TYPE_REPEATING);
+        _sim.latency = 10u;
+
+        _start(&a, periods[i]);
+        _sim_run_until((((uint64_t) periods[i]) * 5u) + 100u);
+        _stop(&a);
+
+        TEST_ASSERT_EQUAL_UINT32(5u, a.fire_count);
+        for (uint32_t j = 0u; j < a.fire_count; j++)
+        {
+            TEST_ASSERT_EQUAL_UINT64((((uint64_t) periods[i]) * (j + 1u)) + 10u, a.fire_times[j]);
+        }
+    }
+}
 #endif // APP_TIMER_FREERUNNING_COUNTER || APP_TIMER_CONTINUOUS_COUNTER
 
 
@@ -530,6 +582,24 @@ void test_continuous_counter_no_drift(void)
         TEST_ASSERT_TRUE_MESSAGE(a.fire_times[i] >= expected, "timer expired early");
         TEST_ASSERT_TRUE_MESSAGE(a.fire_times[i] <= (expected + 2u), "timer drifted");
     }
+}
+
+
+/* Time passing between app_timer reading the counter and setting the new period (here, 1 tick
+ * per counter read) doesn't lose whole turns of the counter, even with no interrupt latency */
+void test_continuous_counter_long_period_with_read_cost(void)
+{
+    _init();
+    test_timer_t a;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _sim.read_cost = 1u;
+
+    _start(&a, 200000u);
+    _sim_run_until(400000u);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_TRUE_MESSAGE(a.fire_times[0] >= 200000u, "timer expired early");
+    TEST_ASSERT_TRUE_MESSAGE(a.fire_times[0] <= 200002u, "timer expired late");
 }
 
 
@@ -684,6 +754,8 @@ int main(void)
 
 #if defined(APP_TIMER_FREERUNNING_COUNTER) || defined(APP_TIMER_CONTINUOUS_COUNTER)
     RUN_TEST(test_freerunning_latency_not_lost);
+    RUN_TEST(test_freerunning_long_period_with_latency);
+    RUN_TEST(test_freerunning_period_near_max_count_with_latency);
 #endif
 
 #if defined(APP_TIMER_RECONFIG_WITHOUT_STOPPING) || defined(APP_TIMER_CONTINUOUS_COUNTER)
@@ -692,6 +764,7 @@ int main(void)
 
 #ifdef APP_TIMER_CONTINUOUS_COUNTER
     RUN_TEST(test_continuous_counter_no_drift);
+    RUN_TEST(test_continuous_counter_long_period_with_read_cost);
     RUN_TEST(test_continuous_counter_wraps);
 #endif
 

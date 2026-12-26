@@ -302,6 +302,33 @@ static void _configure_timer(app_timer_running_count_t total_counts)
 
 
 /**
+ * Helper function to configure the hardware timer/counter for the expiry of the head active
+ * timer. If the period is shortened here, app_timer_target_count_reached will find that the
+ * head timer is not due yet, and configure the counter again for the remaining counts.
+ *
+ * With APP_TIMER_FREERUNNING_COUNTER, elapsed time is measured by comparing two counter values,
+ * which can't tell a whole turn of the counter (max_count + 1 counts) from no time at all. So,
+ * the period is limited to half a turn, which leaves the other half for the expiry to be handled
+ * late; with a period of max_count, being a single count late would lose a whole turn.
+ *
+ * @param total_counts   Total timer/counter counts until expiry
+ */
+static void _configure_timer_for_expiry(app_timer_running_count_t total_counts)
+{
+#ifdef APP_TIMER_FREERUNNING_COUNTER
+    app_timer_running_count_t half_turn = (((app_timer_running_count_t) _hw_model->max_count) / 2u) + 1u;
+
+    if (total_counts > half_turn)
+    {
+        total_counts = half_turn;
+    }
+#endif // APP_TIMER_FREERUNNING_COUNTER
+
+    _configure_timer(total_counts);
+}
+
+
+/**
  * Returns the number of hardware timer/counter ticks from one counter value to a later one.
  *
  * The counter counts from 0 to _hw_model->max_count, and then wraps around to 0, so if the
@@ -387,7 +414,7 @@ static bool _sync_and_configure_for_head(void)
      * timer will be handled in the next app_timer_target_count_reached call (although it does
      * have the downside that the head timer will expire at least 1 tick late) */
     bool expiry_overflow = (0u == ticks_until_expiry);
-    _configure_timer(expiry_overflow ? 1u : ticks_until_expiry);
+    _configure_timer_for_expiry(expiry_overflow ? 1u : ticks_until_expiry);
 
 #ifndef APP_TIMER_RECONFIG_WITHOUT_STOPPING
     _hw_model->set_timer_running(true);
@@ -631,14 +658,14 @@ app_timer_error_e app_timer_start(app_timer_t *timer, app_timer_period_t time_fr
              * that the time taken to set it can only make the timer expire late, never early */
             _hw_model->set_timer_running(true);
             _counts_after_last_start = _hw_model->read_timer_counts();
-            _configure_timer(timer->total_counts);
+            _configure_timer_for_expiry(timer->total_counts);
 #elif defined(APP_TIMER_RECONFIG_WITHOUT_STOPPING)
-            _configure_timer(timer->total_counts);
+            _configure_timer_for_expiry(timer->total_counts);
             _hw_model->set_timer_running(true);
             _counts_after_last_start = _hw_model->read_timer_counts();
 #else
             _hw_model->set_timer_running(false);
-            _configure_timer(timer->total_counts);
+            _configure_timer_for_expiry(timer->total_counts);
             _hw_model->set_timer_running(true);
             _counts_after_last_start = _hw_model->read_timer_counts();
 #endif // APP_TIMER_CONTINUOUS_COUNTER
