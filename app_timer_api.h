@@ -165,7 +165,12 @@ typedef enum
 typedef enum
 {
     APP_TIMER_TYPE_SINGLE_SHOT,   ///< Timer expires once, no reloading
-    APP_TIMER_TYPE_REPEATING,     ///< Continue reloading the timer on expiry, until stopped
+    /**
+     * Continue reloading the timer on expiry, until stopped. Each expiry is due a whole number of
+     * periods after the timer was started, even if previous expiries were handled late. If a timer
+     * is more than a whole period late, the handler runs once, and the missed expiries are skipped.
+     */
+    APP_TIMER_TYPE_REPEATING,
     APP_TIMER_TYPE_COUNT
 } app_timer_type_e;
 
@@ -231,6 +236,10 @@ typedef struct
      * That allows app_timer to keep track of time without losing any counts when the period is
      * changed (see "Continuous counter" in README.md).
      *
+     * If an interrupt for the previous period is pending (generated, but not handled yet), this
+     * function must clear it. Otherwise, #app_timer_target_count_reached will be called too soon
+     * for the new period, and timers may expire early.
+     *
      * @param counts  Number of counts after which a timer interrupt should be generated
      *                (this will always be >= 1 and <= #max_count)
      */
@@ -295,6 +304,12 @@ typedef struct
  * If you are implementing an interrupt-driven app_timer layer, you probably want to
  * call this function inside the interrupt handler for expiration of the timer/counter
  * peripheral you are using.
+ *
+ * If that interrupt handler can be interrupted by a higher-priority one that calls #app_timer_start
+ * or #app_timer_stop, then a new period may be set after the interrupt handler was entered, but
+ * before it calls this function. This is handled if APP_TIMER_FREERUNNING_COUNTER or
+ * APP_TIMER_CONTINUOUS_COUNTER is defined. Otherwise, it can't be detected, and may cause timers to
+ * expire early, so the higher-priority interrupts must be prevented from doing that.
  */
 void app_timer_target_count_reached(void);
 

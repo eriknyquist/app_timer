@@ -135,7 +135,8 @@ never reset, so the counter value `app_timer` last read stays valid, and no time
 With this option, the hardware model must meet these requirements:
 
 - `hw_model->set_timer_period_counts(counts)` generates the interrupt `counts` counts after it
-  is called, *without* changing the counter value.
+  is called, *without* changing the counter value. (As with any hardware model, it must also clear
+  an interrupt that is still pending from the previous period.)
 - `hw_model->set_timer_running` only enables/disables the interrupt (or, if it does stop the counter,
   it doesn't change the counter value).
 - `hw_model->read_timer_counts` returns the counter value, which counts from 0 up to

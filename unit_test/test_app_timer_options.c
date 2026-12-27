@@ -52,6 +52,7 @@ typedef struct
     uint32_t units_per_count;   // Time units per tick, for units_to_timer_counts (0 is the same as 1)
     uint32_t stop_calls;        // Number of set_timer_running(false) calls
     void (*other_isr)(void);    // Another pending interrupt, runs once when interrupts are next enabled
+    void (*entry_isr)(void);    // Higher-priority interrupt, runs once when the timer ISR is next entered
     void (*convert_isr)(void);  // Another interrupt, runs once during the next units_to_timer_counts call
 } sim_t;
 
@@ -122,6 +123,14 @@ static void _sim_run_until(uint64_t t)
         if (_sim.pending && _sim.irq_enabled && (_sim.now >= (_sim.pending_since + _sim.latency)))
         {
             _sim.pending = false;
+
+            if (NULL != _sim.entry_isr)
+            {
+                void (*isr)(void) = _sim.entry_isr;
+                _sim.entry_isr = NULL;
+                isr();
+            }
+
             _sim.in_isr = true;
             app_timer_target_count_reached();
             _sim.in_isr = false;
@@ -187,6 +196,7 @@ static void _hw_set_timer_period_counts(app_timer_count_t counts)
 
     _sim.halted = false;
     _sim.armed = true;
+    _sim.pending = false;
 }
 
 static void _hw_set_timer_running(bool enabled)
@@ -774,6 +784,64 @@ void test_period_shorter_than_one_count_repeating(void)
 }
 
 
+/* A repeating timer that is often late, because another timer's handler is running when it is due,
+ * doesn't drift; the lateness of one expiry must not affect the ones after it */
+void test_repeating_no_drift_when_overdue(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+    _create(&b, APP_TIMER_TYPE_REPEATING);
+    a.handler_cost = 10u;
+
+    _start(&a, 100u);
+    _start(&b, 105u);
+    _sim_run_until(10550u);
+
+    TEST_ASSERT_EQUAL_UINT32(105u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(100u, b.fire_count);
+    for (uint32_t i = 0u; i < a.fire_count; i++)
+    {
+        TEST_ASSERT_EQUAL_UINT64((i + 1u) * 100u, a.fire_times[i]);
+    }
+    for (uint32_t i = 0u; i < b.fire_count; i++)
+    {
+        // At most a's handler runtime late, plus the 1 tick that the counter is configured for
+        uint64_t expected = (i + 1u) * 105u;
+        TEST_ASSERT_TRUE_MESSAGE(b.fire_times[i] >= expected, "timer expired early");
+        TEST_ASSERT_TRUE_MESSAGE(b.fire_times[i] <= (expected + 11u), "timer drifted");
+    }
+}
+
+
+/* If a repeating timer misses several periods, its handler runs once, as soon as possible, and
+ * then it continues on its original schedule */
+void test_repeating_skips_missed_periods(void)
+{
+    _init();
+    test_timer_t slow, a, b;
+    _create(&slow, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    slow.handler_cost = 350u;
+
+    _start(&slow, 50u);
+    _start(&a, 100u);
+    _start(&b, 550u);
+    _sim_run_until(750u);
+    _stop(&a);
+
+    // Handler finishes at 400, then the counter is configured for 1 tick
+    TEST_ASSERT_EQUAL_UINT32(4u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(401u, a.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(500u, a.fire_times[1]);
+    TEST_ASSERT_EQUAL_UINT64(600u, a.fire_times[2]);
+    TEST_ASSERT_EQUAL_UINT64(700u, a.fire_times[3]);
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(550u, b.fire_times[0]);
+}
+
+
 // Interrupts are enabled in timer handlers only with APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
 void test_interrupts_in_handler(void)
 {
@@ -875,6 +943,77 @@ void test_freerunning_period_near_max_count_with_latency(void)
             TEST_ASSERT_EQUAL_UINT64((((uint64_t) periods[i]) * (j + 1u)) + 10u, a.fire_times[j]);
         }
     }
+}
+
+
+static test_timer_t *_isr_other_timer = NULL;
+
+static void _isr_stop_and_start_timer(void)
+{
+    _stop(_isr_other_timer);
+    _start(_isr_timer, 50u);
+}
+
+
+/* A higher-priority interrupt stops the timer that is due, after the timer ISR was entered. The
+ * new period that this sets has not elapsed, so the next timer must not expire yet. */
+void test_freerunning_head_stopped_at_isr_entry(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _isr_timer = &a;
+    _sim.entry_isr = _isr_stop_timer;
+
+    _start(&a, 100u);
+    _start(&b, 300u);
+    _sim_run_until(1000u);
+
+    TEST_ASSERT_EQUAL_UINT32(0u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(300u, b.fire_times[0]);
+}
+
+
+// As above, but the only timer is stopped, and another one started (so the counter is restarted)
+void test_freerunning_only_timer_replaced_at_isr_entry(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _isr_other_timer = &a;
+    _isr_timer = &b;
+    _sim.entry_isr = _isr_stop_and_start_timer;
+
+    _start(&a, 100u);
+    _sim_run_until(1000u);
+
+    TEST_ASSERT_EQUAL_UINT32(0u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(150u, b.fire_times[0]);
+}
+
+
+// As above, but a new head timer is started when part of a long period has elapsed
+void test_freerunning_new_head_started_at_isr_entry(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _isr_timer = &b;
+    _sim.entry_isr = _isr_start_timer;
+
+    _start(&a, 200000u);
+    _sim_run_until(300000u);
+
+    // Counter is configured for at most half a turn at a time
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT64((SIM_MAX_COUNT_P1 / 2u) + 50u, b.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(200000u, a.fire_times[0]);
 }
 #endif // APP_TIMER_FREERUNNING_COUNTER || APP_TIMER_CONTINUOUS_COUNTER
 
@@ -1125,12 +1264,17 @@ int main(void)
     RUN_TEST(test_period_too_long);
     RUN_TEST(test_period_shorter_than_one_count_single_shot);
     RUN_TEST(test_period_shorter_than_one_count_repeating);
+    RUN_TEST(test_repeating_no_drift_when_overdue);
+    RUN_TEST(test_repeating_skips_missed_periods);
     RUN_TEST(test_interrupts_in_handler);
 
 #if defined(APP_TIMER_FREERUNNING_COUNTER) || defined(APP_TIMER_CONTINUOUS_COUNTER)
     RUN_TEST(test_freerunning_latency_not_lost);
     RUN_TEST(test_freerunning_long_period_with_latency);
     RUN_TEST(test_freerunning_period_near_max_count_with_latency);
+    RUN_TEST(test_freerunning_head_stopped_at_isr_entry);
+    RUN_TEST(test_freerunning_only_timer_replaced_at_isr_entry);
+    RUN_TEST(test_freerunning_new_head_started_at_isr_entry);
 #endif
 
 #if defined(APP_TIMER_RECONFIG_WITHOUT_STOPPING) || defined(APP_TIMER_CONTINUOUS_COUNTER)

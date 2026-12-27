@@ -136,6 +136,15 @@ static volatile app_timer_count_t _counts_after_last_start = 0u;
  */
 static volatile bool _inside_target_count_reached = false;
 
+#ifdef APP_TIMER_FREERUNNING_COUNTER
+/**
+ * True if the current period was set by app_timer_start or app_timer_stop, and not at the end of
+ * app_timer_target_count_reached. An expiry of the previous period may already have been on its
+ * way to app_timer_target_count_reached by then, so the next expiry may not be for this period.
+ */
+static volatile bool _expiry_may_be_stale = false;
+#endif // APP_TIMER_FREERUNNING_COUNTER
+
 /**
  * True when app_timer_init has completed successfully
  */
@@ -188,8 +197,8 @@ static inline app_timer_running_count_t _ticks_until_expiry(app_timer_running_co
  * list is maintained (the next timer to expire must always be the head of the list).
  *
  * @note The #start_counts and #total_counts fields of the timer must be set before calling
- *       this function. #start_counts should be set to the timestamp in counts when the timer
- *       was added via #app_timer_start, and #total_counts should be set to the timer period
+ *       this function. #start_counts should be set to the timestamp in counts when the current
+ *       period of the timer started, and #total_counts should be set to the timer period
  *       in counts.
  *
  * @param timer Pointer to timer instance to insert
@@ -219,6 +228,7 @@ static void _insert_active_timer(app_timer_t *timer, app_timer_running_count_t n
     }
 
     app_timer_t *curr = _active_timers.head;
+    app_timer_running_count_t ticks_until_expiry = _ticks_until_expiry(now, timer);
 
     /* Pending timers are maintained as a doubly-linked list, in ascending order
      * of expiry time, such that the timer set to expire next is always the head of
@@ -228,7 +238,7 @@ static void _insert_active_timer(app_timer_t *timer, app_timer_running_count_t n
     while (NULL != curr)
     {
         // Timer ticks until this timer expires (0u if it should have already expired)
-        if (_ticks_until_expiry(now, curr) > timer->total_counts)
+        if (_ticks_until_expiry(now, curr) > ticks_until_expiry)
         {
             // First timer seen that expires later than new timer, break out
             break;
@@ -346,6 +356,8 @@ static void _configure_timer_for_expiry(app_timer_running_count_t total_counts)
     {
         total_counts = half_turn;
     }
+
+    _expiry_may_be_stale = !_inside_target_count_reached;
 #endif // APP_TIMER_FREERUNNING_COUNTER
 
     _configure_timer(total_counts);
@@ -454,6 +466,31 @@ static bool _sync_and_configure_for_head(void)
 
 
 /**
+ * Moves the start time of an expired repeating timer forward to the start of its next period.
+ *
+ * Periods are counted from when the timer was due, not from when it was handled, so that being
+ * handled late doesn't make all of the following expiries late. If the timer is so late that one
+ * or more of the following expiries have also passed, then they are skipped.
+ *
+ * @param timer  Pointer to timer instance, must be due
+ * @param now    Current timestamp in timer counts
+ */
+static void _start_next_period(app_timer_t *timer, app_timer_running_count_t now)
+{
+    app_timer_running_count_t period = timer->total_counts;
+    app_timer_running_count_t due = timer->start_counts + period;
+    app_timer_running_count_t late_by = now - due;
+
+    if (late_by >= period)
+    {
+        due += (late_by / period) * period;
+    }
+
+    timer->start_counts = due;
+}
+
+
+/**
  * @see app_timer_api.h
  */
 void app_timer_target_count_reached(void)
@@ -474,7 +511,16 @@ void app_timer_target_count_reached(void)
     // Update _running_timer_count with ticks elapsed since last update
 #ifdef APP_TIMER_FREERUNNING_COUNTER
     // Counter kept counting past the target, so this also counts the interrupt latency
+    app_timer_running_count_t previous_count = _running_timer_count;
     _sync_running_count();
+
+    /* If app_timer_start or app_timer_stop set a new period just before we got here (e.g. in a
+     * higher-priority interrupt), then this expiry may be for the period before that, and the
+     * new period has not elapsed yet. Go by the time that has really elapsed in that case. */
+    if (_expiry_may_be_stale && ((_running_timer_count - previous_count) < _last_timer_period))
+    {
+        expiry_count = _running_timer_count;
+    }
 #else
     _running_timer_count += (app_timer_running_count_t) _last_timer_period;
 #endif // APP_TIMER_FREERUNNING_COUNTER
@@ -535,11 +581,8 @@ void app_timer_target_count_reached(void)
         if ((APP_TIMER_TYPE_REPEATING == type) && (TIMER_STATE_EXPIRED == state))
         {
             /* Timer is repeating, and was not-restarted or stopped by the handler,
-             * so must be re-inserted with a new start time. The new start time is the
-             * tick on which it expired, so it must also be positioned in the list
-             * relative to that same tick (not the current time, which also includes
-             * handler runtime), or it may be placed after timers that expire before it. */
-            curr->start_counts = expiry_count;
+             * so must be re-inserted with a new start time. */
+            _start_next_period(curr, expiry_count);
             _insert_active_timer(curr, expiry_count);
         }
     }

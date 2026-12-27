@@ -20,6 +20,10 @@ void app_timer_test_reset(void)
     _counts_after_last_start = 0u;
     _inside_target_count_reached = false;
 
+#ifdef APP_TIMER_FREERUNNING_COUNTER
+    _expiry_may_be_stale = false;
+#endif // APP_TIMER_FREERUNNING_COUNTER
+
 #ifdef APP_TIMER_STATS_ENABLE
     memset(&_stats, 0, sizeof(_stats));
 #endif // APP_TIMER_STATS_ENABLE
