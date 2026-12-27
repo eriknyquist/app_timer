@@ -62,6 +62,19 @@ extern "C" {
 #define FLAGS_TYPE_POS  (0x2u)
 
 
+/**
+ * Largest value that app_timer_running_count_t can hold
+ */
+#define RUNNING_COUNT_MAX ((app_timer_running_count_t) -1)
+
+
+/**
+ * Longest timer period, in counts. Part of the range is kept free, so that a timer which is
+ * overdue can always be told apart from one that isn't due yet (see _ticks_until_expiry).
+ */
+#define MAX_TOTAL_COUNTS (RUNNING_COUNT_MAX - (RUNNING_COUNT_MAX / 32u))
+
+
 #ifdef APP_TIMER_STATS_ENABLE
 static app_timer_stats_t _stats =
 {
@@ -138,6 +151,16 @@ static app_timer_hw_model_t *_hw_model = NULL;
  * Calculate number of ticks until an active timer expires. Should only be used on
  * timers that are known to be active (i.e. timers linked into the active timers list).
  *
+ * The running count may wrap around to 0 while timers are active, so timestamps can't be compared
+ * directly; only the difference between two timestamps is meaningful. A difference larger than the
+ * timer's period means one of two things:
+ *
+ * - The timer is overdue, so the difference is negative, and has wrapped to just below the maximum
+ * - The timer was started after 'now' (by a handler, while expired timers are being handled), so
+ *   the difference is just above the period
+ *
+ * The values between the period and the maximum are split evenly between these two cases.
+ *
  * @param now    Current timestamp in ticks
  * @param timer  Pointer to timer instance
  *
@@ -147,15 +170,16 @@ static inline app_timer_running_count_t _ticks_until_expiry(app_timer_running_co
 {
     app_timer_running_count_t expiry = timer->start_counts + timer->total_counts;
 
-    if (expiry < now)
+    app_timer_running_count_t remaining = expiry - now;
+
+    if ((remaining > timer->total_counts) &&
+        ((remaining - timer->total_counts) > ((RUNNING_COUNT_MAX - timer->total_counts) / 2u)))
     {
         // Expiry was in the past
         return 0u;
     }
-    else
-    {
-        return expiry - now;
-    }
+
+    return remaining;
 }
 
 
@@ -602,6 +626,11 @@ app_timer_error_e app_timer_start(app_timer_t *timer, app_timer_period_t time_fr
     }
 
     app_timer_running_count_t total_counts = _hw_model->units_to_timer_counts(time_from_now);
+
+    if (total_counts > MAX_TOTAL_COUNTS)
+    {
+        return APP_TIMER_INVALID_PARAM;
+    }
 
     /* Disable interrupts, don't want another app_timer function being called from ISR
      * context to interrupt modification of the list of active timers */

@@ -233,6 +233,7 @@ typedef struct
     uint32_t fire_count;
     uint64_t handler_cost;   // Ticks the handler takes to run
     bool stop_in_handler;    // Handler stops its own timer
+    app_timer_t *start_in_handler;   // Other timer started at the end of the handler, with a period of 50
     void (*raise_in_handler)(void);  // Other interrupt that becomes pending at the end of the handler
 #ifdef APP_TIMER_STATS_ENABLE
     app_timer_stats_t stats_in_handler;
@@ -260,6 +261,12 @@ static void _test_handler(void *context)
     if (t->stop_in_handler)
     {
         TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stop(&t->timer));
+    }
+
+    if (NULL != t->start_in_handler)
+    {
+        // The context of each timer is its test_timer_t, which has the app_timer_t as its first member
+        TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_start(t->start_in_handler, 50u, t->start_in_handler));
     }
 
     if (NULL != t->raise_in_handler)
@@ -578,6 +585,145 @@ void test_start_interrupted_by_start_longer_period(void)
 void test_start_interrupted_by_start_same_period(void)
 {
     _check_start_interrupted_by_start(50u, 60u);
+}
+
+
+// Time at which a 32-bit running count wraps around to 0, if timers have been active since time 0
+#define RUNNING_COUNT_WRAP (0x100000000ull)
+
+// Longest period that fits in a 32-bit running count (see MAX_TOTAL_COUNTS in app_timer.c)
+#define MAX_PERIOD_32 (0xFFFFFFFFu - (0xFFFFFFFFu / 32u))
+
+
+/* Keep a repeating timer active from time 0, so that the running count isn't reset, until 't'.
+ * It next expires at 5000000000, which is after the running count wraps. */
+static void _run_with_active_timer_until(test_timer_t *keepalive, uint64_t t)
+{
+    _create(keepalive, APP_TIMER_TYPE_REPEATING);
+    _start(keepalive, 1000000000u);
+    _sim_run_until(t);
+    TEST_ASSERT_EQUAL_UINT32(4u, keepalive->fire_count);
+}
+
+
+// A repeating timer keeps firing on time when the running count wraps around to 0 (twice)
+void test_running_count_wrap_repeating(void)
+{
+    _init();
+    test_timer_t a;
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+
+    _start(&a, 100000000u);
+    _sim_run_until(10000000000ull);
+    _stop(&a);
+
+    TEST_ASSERT_EQUAL_UINT32(100u, a.fire_count);
+    for (uint32_t i = 0u; i < a.fire_count; i++)
+    {
+        TEST_ASSERT_EQUAL_UINT64((i + 1u) * 100000000ull, a.fire_times[i]);
+    }
+}
+
+
+// Timers that expire before, at and after the wrap are kept in order, and fire on time
+void test_running_count_wrap_multiple_timers(void)
+{
+    _init();
+    test_timer_t keepalive, before, at, after, late_start;
+    _run_with_active_timer_until(&keepalive, RUNNING_COUNT_WRAP - 100u);
+    _create(&before, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&at, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&after, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&late_start, APP_TIMER_TYPE_SINGLE_SHOT);
+
+    _start(&after, 300u);
+    _start(&before, 50u);
+    _start(&at, 100u);
+    _sim_run_until(RUNNING_COUNT_WRAP + 10u);
+    _start(&late_start, 20u);  // Started after the wrap, expires before a timer started before it
+    _sim_run_until(5000000000ull);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, before.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, at.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, late_start.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, after.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(5u, keepalive.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(RUNNING_COUNT_WRAP - 50u, before.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(RUNNING_COUNT_WRAP, at.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(RUNNING_COUNT_WRAP + 30u, late_start.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(RUNNING_COUNT_WRAP + 200u, after.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(5000000000ull, keepalive.fire_times[4]);
+}
+
+
+/* The running count wraps while a slow handler is running. A timer that became overdue in the
+ * meantime fires straight away, and one started by the handler, after the wrap, fires on time */
+void test_running_count_wrap_during_handler(void)
+{
+    _init();
+    test_timer_t keepalive, slow, overdue, started;
+    _run_with_active_timer_until(&keepalive, RUNNING_COUNT_WRAP - 100u);
+    _create(&slow, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&overdue, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&started, APP_TIMER_TYPE_SINGLE_SHOT);
+    slow.handler_cost = 10u;
+    slow.start_in_handler = &started.timer;
+
+    _start(&slow, 95u);
+    _start(&overdue, 98u);
+    _sim_run_until(5000000000ull);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, slow.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, overdue.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, started.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(5u, keepalive.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(RUNNING_COUNT_WRAP - 5u, slow.fire_times[0]);
+    // Handler finishes at +5, then the counter is configured for 1 tick
+    TEST_ASSERT_EQUAL_UINT64(RUNNING_COUNT_WRAP + 6u, overdue.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(RUNNING_COUNT_WRAP + 55u, started.fire_times[0]);
+}
+
+
+// The longest period fires on time, even if the running count wraps before it expires
+void test_running_count_wrap_longest_period(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+
+    _start(&a, 1000000000u);
+    _sim_run_until(999999000u);
+    _start(&b, MAX_PERIOD_32);
+    _sim_run_until(6000000000ull);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(1000000000u, a.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(999999000ull + MAX_PERIOD_32, b.fire_times[0]);
+}
+
+
+// A period that is too long for app_timer_running_count_t is rejected, and the timer isn't started
+void test_period_too_long(void)
+{
+    _init();
+    test_timer_t a;
+    bool active = true;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+
+    app_timer_running_count_t max = (app_timer_running_count_t) -1;
+    app_timer_period_t too_long = (app_timer_period_t) ((max - (max / 32u)) + 1u);
+
+    TEST_ASSERT_EQUAL(APP_TIMER_INVALID_PARAM, app_timer_start(&a.timer, too_long, &a));
+    TEST_ASSERT_EQUAL(APP_TIMER_INVALID_PARAM, app_timer_start(&a.timer, (app_timer_period_t) max, &a));
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_is_active(&a.timer, &active));
+    TEST_ASSERT_FALSE(active);
+    TEST_ASSERT_FALSE(_sim.running);
+    TEST_ASSERT_TRUE(_sim.irq_enabled);
+
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_start(&a.timer, too_long - 1u, &a));
+    _stop(&a);
 }
 
 
@@ -925,6 +1071,11 @@ int main(void)
     RUN_TEST(test_start_interrupted_by_start_shorter_period);
     RUN_TEST(test_start_interrupted_by_start_longer_period);
     RUN_TEST(test_start_interrupted_by_start_same_period);
+    RUN_TEST(test_running_count_wrap_repeating);
+    RUN_TEST(test_running_count_wrap_multiple_timers);
+    RUN_TEST(test_running_count_wrap_during_handler);
+    RUN_TEST(test_running_count_wrap_longest_period);
+    RUN_TEST(test_period_too_long);
     RUN_TEST(test_interrupts_in_handler);
 
 #if defined(APP_TIMER_FREERUNNING_COUNTER) || defined(APP_TIMER_CONTINUOUS_COUNTER)

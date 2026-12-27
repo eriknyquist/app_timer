@@ -224,17 +224,14 @@ Define one of the following options;
 Determines the datatype used to represent a running counter that tracks total elapsed time
 since one or more active timers have been running continuously.
 
-You should pick this according to the expected lifetime of your system. Let's
-say, for example, that you are using a counter driven by a 32KHz clock; this
-would mean using uint32_t for the running counter allows the app_timer module
-to have timers running continuously for up to 2^32(-1) ticks, before the running
-counter overflows. 2^32(-1) ticks at 32KHz is about 36 hours. Using
-uint64_t for the running counter, so 2^64(-1) ticks before overflow, with the same
-setup would get you over a million years before overflow.
+You should pick this according to the longest timer period you need, which is 31/32 of the
+maximum value of this type, in counts (`app_timer_start` returns `APP_TIMER_INVALID_PARAM` for
+longer periods). Let's say, for example, that you are using a counter driven by a 32KHz clock;
+using uint32_t for the running counter allows timer periods of up to about 36 hours, and
+uint64_t allows over a million years.
 
-This running counter also gets reset to 0 when there are no active timers, so the overflow
-condition will only occur when there have been one or more active timers continuously for
-the maximum number of ticks.
+This does not limit how long timers can be running for; the running counter wrapping
+around to 0 while there are active timers is handled.
 
 Define one of the following options;
 
