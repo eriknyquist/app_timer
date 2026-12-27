@@ -49,6 +49,7 @@ typedef struct
     bool in_isr;                // True while app_timer_target_count_reached is being called
     uint64_t latency;           // Ticks between the interrupt firing and the ISR running
     uint64_t read_cost;         // Ticks that pass each time read_timer_counts is called
+    uint32_t units_per_count;   // Time units per tick, for units_to_timer_counts (0 is the same as 1)
     uint32_t stop_calls;        // Number of set_timer_running(false) calls
     void (*other_isr)(void);    // Another pending interrupt, runs once when interrupts are next enabled
     void (*convert_isr)(void);  // Another interrupt, runs once during the next units_to_timer_counts call
@@ -161,8 +162,8 @@ static app_timer_running_count_t _hw_units_to_timer_counts(app_timer_period_t ti
         isr();
     }
 
-    // 1 unit == 1 tick
-    return (app_timer_running_count_t) time;
+    // 1 unit == 1 tick, unless the test has set units_per_count
+    return (app_timer_running_count_t) ((_sim.units_per_count > 1u) ? (time / _sim.units_per_count) : time);
 }
 
 static app_timer_count_t _hw_read_timer_counts(void)
@@ -727,6 +728,52 @@ void test_period_too_long(void)
 }
 
 
+/* A period shorter than one count, which units_to_timer_counts converts to 0, is rounded up to
+ * 1 count (_hw_set_timer_period_counts checks that the counter is never configured for 0) */
+void test_period_shorter_than_one_count_single_shot(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _sim.units_per_count = 10u;
+
+    _start(&a, 9u);     // Only active timer
+    _sim_run_until(100u);
+    _start(&b, 1000u);
+    _sim_run_until(150u);
+    _start(&a, 9u);     // Replaces b as the head timer
+    _sim_run_until(1000u);
+
+    TEST_ASSERT_EQUAL_UINT32(2u, a.fire_count);
+    TEST_ASSERT_EQUAL_UINT32(1u, b.fire_count);
+    TEST_ASSERT_EQUAL_UINT64(1u, a.fire_times[0]);
+    TEST_ASSERT_EQUAL_UINT64(151u, a.fire_times[1]);
+    TEST_ASSERT_EQUAL_UINT64(200u, b.fire_times[0]);
+}
+
+
+// As above, but for a repeating timer, which must fire once per count, and not forever
+void test_period_shorter_than_one_count_repeating(void)
+{
+    _init();
+    test_timer_t a;
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+    _sim.units_per_count = 10u;
+
+    _start(&a, 9u);
+    _sim_run_until(20u);
+    _stop(&a);
+    _sim_run_until(100u);
+
+    TEST_ASSERT_EQUAL_UINT32(20u, a.fire_count);
+    for (uint32_t i = 0u; i < a.fire_count; i++)
+    {
+        TEST_ASSERT_EQUAL_UINT64(i + 1u, a.fire_times[i]);
+    }
+}
+
+
 // Interrupts are enabled in timer handlers only with APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
 void test_interrupts_in_handler(void)
 {
@@ -1076,6 +1123,8 @@ int main(void)
     RUN_TEST(test_running_count_wrap_during_handler);
     RUN_TEST(test_running_count_wrap_longest_period);
     RUN_TEST(test_period_too_long);
+    RUN_TEST(test_period_shorter_than_one_count_single_shot);
+    RUN_TEST(test_period_shorter_than_one_count_repeating);
     RUN_TEST(test_interrupts_in_handler);
 
 #if defined(APP_TIMER_FREERUNNING_COUNTER) || defined(APP_TIMER_CONTINUOUS_COUNTER)

@@ -332,6 +332,7 @@ app_timer_error_e app_timer_create(app_timer_t *timer, app_timer_handler_t handl
  *                       model is responsible for converting this value to timer/counter ticks).
  *                       #APP_TIMER_INVALID_PARAM is returned if this is 0, or if it converts to
  *                       more than 31/32 of the maximum value of #app_timer_running_count_t.
+ *                       If this is not 0, but converts to 0 counts, then 1 count is used.
  * @param context        Optional pointer to pass to handler function when it is called.
  *
  * @return #APP_TIMER_OK if successful

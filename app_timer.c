@@ -632,6 +632,13 @@ app_timer_error_e app_timer_start(app_timer_t *timer, app_timer_period_t time_fr
         return APP_TIMER_INVALID_PARAM;
     }
 
+    /* The period may be shorter than a single count, but must not be 0 counts; the hardware can't
+     * be configured for that, and a repeating timer would always be due again immediately */
+    if (0u == total_counts)
+    {
+        total_counts = 1u;
+    }
+
     /* Disable interrupts, don't want another app_timer function being called from ISR
      * context to interrupt modification of the list of active timers */
     app_timer_int_status_t int_status = 0u;
