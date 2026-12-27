@@ -26,6 +26,13 @@ How to run Arduino example sketch
    * ``example_hw_models/polling/hw_model/timing.c``
    * ``example_hw_models/polling/hw_model/timing.h``
 
+#. Optional: this hardware model counts microseconds, so with the default options, the longest timer
+   period is about 69 minutes (``app_timer_start`` returns ``APP_TIMER_INVALID_PARAM`` for longer
+   periods). If you need longer periods, add the following line to the top of your copy of
+   ``app_timer_api.h``, just after ``#define APP_TIMER_H``::
+
+       #define APP_TIMER_RUNNING_COUNT_UINT64
+
 #. You can now compile/upload the sketch.
 
 How to run examples for Linux and Windows

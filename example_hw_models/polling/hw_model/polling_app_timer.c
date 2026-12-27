@@ -31,14 +31,17 @@ extern "C" {
  * keep track of time without losing any ticks when the period is changed.
  */
 static uint64_t _base_usecs = 0u;                ///< timing_usecs_elapsed() value at _init
-static app_timer_count_t _period_start = 0u;     ///< Counter value when the current period was set
+static uint64_t _period_start_usecs = 0u;        ///< timing_usecs_elapsed() value when the current period was set
 static app_timer_count_t _period_counts = 0u;    ///< Length of the current period, in counts
 static bool _running = false;                    ///< True if the counter is "running" (expiries enabled)
 
 
 static app_timer_running_count_t _units_to_timer_counts(app_timer_period_t ms)
 {
-    return ((app_timer_running_count_t) ms) * 1000ULL;
+    /* Saturate, rather than wrap, if the period is too long for app_timer_running_count_t
+     * (app_timer_start will return an error in that case) */
+    const app_timer_running_count_t max_counts = (app_timer_running_count_t) -1;
+    return (ms > (max_counts / 1000u)) ? max_counts : (((app_timer_running_count_t) ms) * 1000u);
 }
 
 
@@ -49,16 +52,9 @@ static app_timer_count_t _read_timer_counts(void)
 }
 
 
-// Counts from one counter value to a later one, allowing for the counter wrapping at MAX_COUNT
-static app_timer_count_t _counts_between(app_timer_count_t from, app_timer_count_t to)
-{
-    return (to >= from) ? (to - from) : ((MAX_COUNT - from) + to + 1u);
-}
-
-
 static void _set_timer_period_counts(app_timer_count_t counts)
 {
-    _period_start = _read_timer_counts();
+    _period_start_usecs = timing_usecs_elapsed();
     _period_counts = counts;
 }
 
@@ -111,7 +107,9 @@ app_timer_error_e polling_app_timer_init(void)
  */
 void polling_app_timer_poll(void)
 {
-    if (_running && (_counts_between(_period_start, _read_timer_counts()) >= _period_counts))
+    /* This doesn't use the counter value, because that wraps at MAX_COUNT; if the period is close to
+     * MAX_COUNT, the counter could wrap past the start of the period before we get here */
+    if (_running && ((timing_usecs_elapsed() - _period_start_usecs) >= _period_counts))
     {
         app_timer_target_count_reached();
     }

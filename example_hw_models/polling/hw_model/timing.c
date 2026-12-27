@@ -6,6 +6,11 @@
  */
 
 
+// Must be defined before including any headers, to get clock_gettime when building with -std=c99
+#if defined(__linux__) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 199309L
+#endif // __linux__
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -17,7 +22,7 @@ extern "C" {
 #include <Windows.h>
 static uint64_t _perf_freq;
 #elif defined(__linux__)
-#include <sys/time.h>
+#include <time.h>
 #elif defined(ARDUINO)
 #include <Arduino.h>
 #else
@@ -50,9 +55,10 @@ uint64_t timing_usecs_elapsed(void)
     uint64_t remainder_ticks = tick_value % _perf_freq;
     return (secs * 1000000ULL) + ((remainder_ticks * 1000000ULL) / _perf_freq);
 #elif defined(__linux__)
-    struct timeval timer = {.tv_sec=0LL, .tv_usec=0LL};
-    (void) gettimeofday(&timer, NULL);
-    return (uint64_t) ((timer.tv_sec * 1000000LL) + timer.tv_usec);
+    // Monotonic clock, so that changes to the system time don't affect timers
+    struct timespec ts = {.tv_sec=0, .tv_nsec=0};
+    (void) clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (((uint64_t) ts.tv_sec) * 1000000ULL) + (((uint64_t) ts.tv_nsec) / 1000ULL);
 #elif defined(ARDUINO)
     /* micros() returns a 32-bit value, which wraps about every 71 minutes. Extend it to
      * 64 bits by counting the wraps; this relies on this function being called at least
