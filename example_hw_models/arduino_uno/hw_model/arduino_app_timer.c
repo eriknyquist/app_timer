@@ -97,18 +97,41 @@ static void _set_timer_running(bool enabled)
 }
 
 
-// Enable/disable interrupts
+#ifdef APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
+/**
+ * Set by the TIMER1 ISR, and cleared when app_timer_target_count_reached first disables interrupts
+ */
+static volatile bool _entered_timer_isr = false;
+#endif // APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
+
+
+/* Disable interrupts, or restore them to how they were before they were disabled. They must not
+ * be enabled unconditionally, because app_timer functions may be called with interrupts already
+ * disabled (e.g. app_timer_start in a timer handler), and the caller relies on them staying so. */
 static void _set_interrupts_enabled(bool enabled, app_timer_int_status_t *int_status)
 {
-	(void) int_status; // Unused for this hardware model
-
     if (enabled)
     {
-        interrupts();
+        // Don't let the compiler move memory accesses past the point where interrupts are enabled
+        __asm__ __volatile__ ("" ::: "memory");
+        SREG = (uint8_t) *int_status;
     }
     else
     {
+        uint8_t status = SREG;
         noInterrupts();
+
+#ifdef APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
+        /* Interrupts are always disabled on entry to an ISR, so restoring that state would leave
+         * them disabled for timer handlers. Make app_timer_target_count_reached enable them. */
+        if (_entered_timer_isr)
+        {
+            _entered_timer_isr = false;
+            status |= (1 << SREG_I);
+        }
+#endif // APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
+
+        *int_status = status;
     }
 }
 
@@ -130,6 +153,10 @@ static bool _init(void)
 // ISR for timer interrupt
 ISR(TIMER1_COMPA_vect)
 {
+#ifdef APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
+    _entered_timer_isr = true;
+#endif // APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
+
     app_timer_target_count_reached();
 }
 

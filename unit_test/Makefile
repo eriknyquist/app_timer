@@ -44,12 +44,19 @@ OPTIONS_CFLAGS_wide := -DAPP_TIMER_CONTINUOUS_COUNTER -DAPP_TIMER_STATS_ENABLE \
                        -DAPP_TIMER_PERIOD_UINT64 -DAPP_TIMER_RUNNING_COUNT_UINT64 -DAPP_TIMER_INT_UINT64
 OPTIONS_PROGS := $(addprefix $(OUTPUT_DIR)/test_app_timer_options_,$(OPTIONS_CONFIGS))
 
+# test_arduino_app_timer.c tests the arduino UNO hardware model, using a stand-in for the Arduino core
+ARDUINO_MODEL_DIR := ../example_hw_models/arduino_uno/hw_model
+ARDUINO_SRC_FILES := app_timer_test_access.c test_arduino_app_timer.c $(ARDUINO_MODEL_DIR)/arduino_app_timer.c unity/src/unity.c
+ARDUINO_INCLUDES := -Iarduino_stub -I$(ARDUINO_MODEL_DIR)
+ARDUINO_CONFIGS := default continuous int_for_handler
+ARDUINO_PROGS := $(addprefix $(OUTPUT_DIR)/test_arduino_app_timer_,$(ARDUINO_CONFIGS))
+
 # Files that every test program is built from, so that a change to any of them rebuilds it
 COMMON_DEPS := ../app_timer.c ../app_timer_api.h app_timer_test_access.c app_timer_test_access.h \
                unity/src/unity.c Makefile
 
 # Each test program's output is shown, and also saved to <program>.testresults to be summarized at the end
-TEST_RESULTS := $(addsuffix .testresults,$(TEST_PROG) $(OPTIONS_PROGS))
+TEST_RESULTS := $(addsuffix .testresults,$(TEST_PROG) $(OPTIONS_PROGS) $(ARDUINO_PROGS))
 
 # gcovr is used for coverage reports (pip install gcovr); override if it's not on your PATH
 GCOVR ?= gcovr
@@ -113,6 +120,10 @@ $(TEST_PROG): test_app_timer.c $(COMMON_DEPS) | $(OUTPUT_DIR)
 
 $(OPTIONS_PROGS): $(OUTPUT_DIR)/test_app_timer_options_%: test_app_timer_options.c $(COMMON_DEPS) | $(OUTPUT_DIR)
 	$(GCC) $(CFLAGS) $(OPTIONS_CFLAGS_$*) $(OPTIONS_SRC_FILES) $(INCLUDES) -o $@
+
+$(ARDUINO_PROGS): $(OUTPUT_DIR)/test_arduino_app_timer_%: test_arduino_app_timer.c arduino_stub/Arduino.h \
+		$(ARDUINO_MODEL_DIR)/arduino_app_timer.c $(ARDUINO_MODEL_DIR)/arduino_app_timer.h $(COMMON_DEPS) | $(OUTPUT_DIR)
+	$(GCC) $(CFLAGS) $(OPTIONS_CFLAGS_$*) $(ARDUINO_SRC_FILES) $(ARDUINO_INCLUDES) $(INCLUDES) -o $@
 
 $(OUTPUT_DIR):
 	$(MKDIR) $(OUTPUT_DIR)

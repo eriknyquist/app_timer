@@ -539,6 +539,7 @@ void test_app_timer_init_success(void)
     _set_timer_running_expect(false);
 
     _hw_model.set_interrupts_enabled = _mock_set_interrupts_enabled;
+    _set_interrupts_enabled_expect(false);
     _set_interrupts_enabled_expect(true);
 
     TEST_ASSERT_EQUAL_INT(APP_TIMER_OK, app_timer_init(&_hw_model));

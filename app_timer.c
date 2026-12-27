@@ -921,10 +921,11 @@ app_timer_error_e app_timer_init(app_timer_hw_model_t *model)
         return APP_TIMER_ERROR;
     }
 
-    _hw_model->set_timer_running(false);
-
-    // Enable interrupt(s) initially
+    /* Enable interrupt(s) initially. They must be disabled first, since the hardware model may
+     * save the interrupt status when disabling them, and restore it when enabling them. */
     app_timer_int_status_t int_status = 0u;
+    _hw_model->set_interrupts_enabled(false, &int_status);
+    _hw_model->set_timer_running(false);
     _hw_model->set_interrupts_enabled(true, &int_status);
 
     _initialized = true;

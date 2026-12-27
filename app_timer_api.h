@@ -270,8 +270,13 @@ typedef struct
      * @param int_status  Pointer to interrupt status value. This is guaranteed to point
      *                    to the same location for both the 'enable' and 'disable' calls
      *                    for any one instance where interrupts are disabled to protect
-     *                    access to the list of active timer instances. You may want to use
-     *                    this value, for example, to save/restore interrupt status.
+     *                    access to the list of active timer instances. Every 'enable' call is
+     *                    preceded by a 'disable' call with the same location, so you can use
+     *                    this value to save the interrupt status when disabling interrupts, and
+     *                    restore it when enabling them. You should do this if app_timer functions
+     *                    may be called with interrupts already disabled (this includes calling
+     *                    #app_timer_start or #app_timer_stop in a timer handler), otherwise
+     *                    interrupts will be enabled too early.
      */
     void (*set_interrupts_enabled)(bool enabled, app_timer_int_status_t *int_status);
 
