@@ -96,6 +96,45 @@ new period is set, use `APP_TIMER_CONTINUOUS_COUNTER` (which implies `APP_TIMER_
 If it keeps counting past the target count, but is reset when a new period is set, use
 `APP_TIMER_FREERUNNING_COUNTER`. Otherwise, use neither.
 
+### Counters that reset at the target count
+
+Some counters reset to 0 when they reach the target count (e.g. a timer in "auto-reload" or "CTC"
+mode). This works with the default options, but if a timer is started or stopped after the counter
+was reset, and before `app_timer_target_count_reached` runs, then `app_timer` must still be able
+to see that the period has elapsed. So, while the interrupt is pending, `hw_model->read_timer_counts`
+must add the period to the counter value (and not return more than `hw_model->max_count`):
+
+```c
+static app_timer_count_t _period = 0u;
+
+static void _set_timer_period_counts(app_timer_count_t counts)
+{
+    // Set the target count, reset the counter, and clear the pending interrupt flag here
+    _period = counts;
+}
+
+static app_timer_count_t _read_timer_counts(void)
+{
+    uint32_t count = TIMER_COUNT;
+
+    if (TIMER_INTERRUPT_PENDING)
+    {
+        // Read the counter again, it may have been reset after it was read the first time
+        count = ((uint32_t) _period) + TIMER_COUNT;
+    }
+
+    return (app_timer_count_t) ((count > MAX_COUNT) ? MAX_COUNT : count);
+}
+```
+
+`TIMER_COUNT`, `TIMER_INTERRUPT_PENDING` and `MAX_COUNT` depend on your hardware. If you can choose,
+let `_set_timer_period_counts` clear the pending flag, instead of clearing it in the interrupt handler;
+`app_timer_target_count_reached` always sets a new period before it runs any timer handlers. If the
+hardware clears the flag when the interrupt handler is entered, then a higher-priority interrupt that
+starts or stops a timer at that point can still cause the period to be lost.
+
+This isn't needed if the counter keeps its value, or keeps counting, when it reaches the target count.
+
 ### Optimize for freerunning counter
 
 By default, `app_timer` assumes that the counter stops counting and/or resets when the target

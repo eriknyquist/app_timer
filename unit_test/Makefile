@@ -31,8 +31,9 @@ CFLAGS := -Wall -std=c99
 
 # test_app_timer_options.c is built and run once for each of these build option combinations
 OPTIONS_SRC_FILES := app_timer_test_access.c test_app_timer_options.c unity/src/unity.c
-OPTIONS_CONFIGS := default stats freerunning continuous reconfig int_for_handler count16 wide
+OPTIONS_CONFIGS := default resetting stats freerunning continuous reconfig int_for_handler count16 wide
 OPTIONS_CFLAGS_default :=
+OPTIONS_CFLAGS_resetting := -DSIM_RESETTING_COUNTER
 OPTIONS_CFLAGS_stats := -DAPP_TIMER_STATS_ENABLE
 OPTIONS_CFLAGS_freerunning := -DAPP_TIMER_FREERUNNING_COUNTER
 OPTIONS_CFLAGS_continuous := -DAPP_TIMER_CONTINUOUS_COUNTER

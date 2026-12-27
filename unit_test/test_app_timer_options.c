@@ -10,6 +10,9 @@
  *
  * - Default: the counter stops when it reaches the target count, and is reset to 0 when a new
  *   period is set.
+ * - Default, with SIM_RESETTING_COUNTER (not an app_timer option, only used here): the counter is
+ *   reset to 0 when it reaches the target count, and keeps counting. The hardware model accounts
+ *   for the elapsed period while the interrupt is pending, as described in README.md.
  * - APP_TIMER_FREERUNNING_COUNTER: the counter keeps counting past the target count, but is still
  *   reset to 0 when a new period is set.
  * - APP_TIMER_CONTINUOUS_COUNTER: the counter is never reset; setting a new period just sets the
@@ -96,7 +99,9 @@ static uint64_t _sim_step(uint64_t ticks)
         _sim.armed = false;
         _sim.pending = true;
         _sim.pending_since = _sim.now;
-#if !defined(APP_TIMER_FREERUNNING_COUNTER) && !defined(APP_TIMER_CONTINUOUS_COUNTER)
+#if defined(SIM_RESETTING_COUNTER)
+        _sim.count = 0u;
+#elif !defined(APP_TIMER_FREERUNNING_COUNTER) && !defined(APP_TIMER_CONTINUOUS_COUNTER)
         _sim.halted = true;
 #endif
     }
@@ -178,6 +183,16 @@ static app_timer_running_count_t _hw_units_to_timer_counts(app_timer_period_t ti
 static app_timer_count_t _hw_read_timer_counts(void)
 {
     app_timer_count_t ret = _sim.count;
+
+#ifdef SIM_RESETTING_COUNTER
+    if (_sim.pending)
+    {
+        // Counter was reset when it reached the target count, so add the period that elapsed
+        uint64_t count = ((uint64_t) _sim.target) + _sim.count;
+        ret = (app_timer_count_t) ((count > SIM_MAX_COUNT) ? SIM_MAX_COUNT : count);
+    }
+#endif // SIM_RESETTING_COUNTER
+
     _sim_consume(_sim.read_cost);
     return ret;
 }
@@ -872,6 +887,105 @@ void test_interrupts_in_handler(void)
 // Tests for specific build options
 
 
+#if !defined(APP_TIMER_FREERUNNING_COUNTER) && !defined(APP_TIMER_CONTINUOUS_COUNTER)
+/* The interrupt latency is not measured by these builds, so timers may expire late by up to that
+ * much, but the whole period that elapsed before it must not be lost */
+#define PENDING_LATENCY (10u)
+
+static void _check_fired_once(test_timer_t *t, uint64_t due)
+{
+    TEST_ASSERT_EQUAL_UINT32(1u, t->fire_count);
+    TEST_ASSERT_TRUE_MESSAGE(t->fire_times[0] >= due, "timer expired early");
+    TEST_ASSERT_TRUE_MESSAGE(t->fire_times[0] <= (due + PENDING_LATENCY), "timer expired late");
+}
+
+
+// Start a timer of 50000 counts, and return when it is due, but its interrupt is still pending
+static void _run_until_pending(test_timer_t *t)
+{
+    _create(t, APP_TIMER_TYPE_SINGLE_SHOT);
+    _sim.latency = PENDING_LATENCY;
+    _start(t, 50000u);
+    _sim_run_until(50003u);
+    TEST_ASSERT_TRUE(_sim.pending);
+    TEST_ASSERT_EQUAL_UINT32(0u, t->fire_count);
+}
+
+
+// A short timer started while an expiry is pending doesn't make the timer that is due late
+void test_short_timer_started_while_pending(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _run_until_pending(&a);
+
+    _start(&b, 50u);
+    _sim.latency = 0u;
+    _sim_run_until(300000u);
+
+    _check_fired_once(&a, 50000u);
+    _check_fired_once(&b, 50050u);
+}
+
+
+// A long timer started while an expiry is pending doesn't expire early
+void test_long_timer_started_while_pending(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _run_until_pending(&a);
+
+    _start(&b, 60000u);
+    _sim.latency = 0u;
+    _sim_run_until(300000u);
+
+    _check_fired_once(&a, 50000u);
+    _check_fired_once(&b, 110000u);
+}
+
+
+// Stopping the timer that is due, while its expiry is pending, doesn't make the next one late
+void test_head_timer_stopped_while_pending(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _start(&b, 60000u);
+    _run_until_pending(&a);
+
+    _stop(&a);
+    _sim.latency = 0u;
+    _sim_run_until(300000u);
+
+    TEST_ASSERT_EQUAL_UINT32(0u, a.fire_count);
+    _check_fired_once(&b, 60000u);
+}
+
+
+// Periods of max_count work with a pending expiry (the counter value can't go past max_count)
+void test_long_period_started_while_pending(void)
+{
+    _init();
+    test_timer_t a, b;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _sim.latency = PENDING_LATENCY;
+
+    _start(&a, 200000u);
+    _sim_run_until(SIM_MAX_COUNT + 3u);
+    TEST_ASSERT_TRUE(_sim.pending);
+    _start(&b, 50u);
+    _sim.latency = 0u;
+    _sim_run_until(300000u);
+
+    _check_fired_once(&b, SIM_MAX_COUNT + 50u);
+    _check_fired_once(&a, 200000u);
+}
+#endif // !APP_TIMER_FREERUNNING_COUNTER && !APP_TIMER_CONTINUOUS_COUNTER
+
+
 #if defined(APP_TIMER_FREERUNNING_COUNTER) || defined(APP_TIMER_CONTINUOUS_COUNTER)
 /* Interrupt latency (time between the target count and the ISR running) makes each expiry
  * late, but is counted, so it doesn't make the following expiries any later */
@@ -1267,6 +1381,13 @@ int main(void)
     RUN_TEST(test_repeating_no_drift_when_overdue);
     RUN_TEST(test_repeating_skips_missed_periods);
     RUN_TEST(test_interrupts_in_handler);
+
+#if !defined(APP_TIMER_FREERUNNING_COUNTER) && !defined(APP_TIMER_CONTINUOUS_COUNTER)
+    RUN_TEST(test_short_timer_started_while_pending);
+    RUN_TEST(test_long_timer_started_while_pending);
+    RUN_TEST(test_head_timer_stopped_while_pending);
+    RUN_TEST(test_long_period_started_while_pending);
+#endif
 
 #if defined(APP_TIMER_FREERUNNING_COUNTER) || defined(APP_TIMER_CONTINUOUS_COUNTER)
     RUN_TEST(test_freerunning_latency_not_lost);

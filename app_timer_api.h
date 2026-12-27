@@ -223,6 +223,12 @@ typedef struct
      * Read the current hardware timer/counter counts. The counter must count up from 0 to
      * #max_count, and then wrap around to 0.
      *
+     * If the counter resets when it reaches the target count, then this function must add the
+     * period that elapsed for as long as the interrupt is pending, so that the value doesn't go
+     * back to 0 until a new period is set. Otherwise, that period is lost if a timer is started or
+     * stopped in the meantime, and timers may expire early or late by that much (see "Counters
+     * that reset at the target count" in README.md).
+     *
      * @return  Current hardware timer/counter counts
      */
     app_timer_count_t (*read_timer_counts)(void);
