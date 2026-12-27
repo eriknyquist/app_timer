@@ -11,7 +11,7 @@ How to run Arduino example sketch
 
 #. Ensure you have the `Arduino IDE <https://www.arduino.cc/en/software>`_ installed
 
-#. Double-click on the ``example_hw_models/polling/examples/app_timer_blinky.ino``
+#. Double-click on the ``example_hw_models/polling/examples/polling_app_timer_blinky.ino``
    file (Click 'Yes' if you get a window asking if you want to create a new folder for the sketch).
 
 #. Once the Arduino IDE has opened, ensure you have an Arduino UNO connected,
@@ -71,7 +71,7 @@ starts the timer, and then enters an infinite loop running the ``polling_app_tim
 Build test_main.c example program, both Windows and Linux
 #########################################################
 
-This program creates hundreds of timers with different periods, runs them all at once for 80 minutes,
+This program creates hundreds of timers with different periods, runs them all at once for 10 minutes,
 and then prints out some collected metrics about their measured accuracy and behaviour.
 
 #. Run make with the 'test' target:

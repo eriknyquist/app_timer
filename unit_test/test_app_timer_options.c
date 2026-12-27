@@ -256,6 +256,7 @@ typedef struct
     app_timer_t timer;
     uint64_t fire_times[MAX_FIRES];
     bool irq_enabled_in_handler[MAX_FIRES];
+    bool active_in_handler[MAX_FIRES];
     uint32_t fire_count;
     uint64_t handler_cost;   // Ticks the handler takes to run
     bool stop_in_handler;    // Handler stops its own timer
@@ -276,6 +277,7 @@ static void _test_handler(void *context)
 
     t->fire_times[t->fire_count] = _sim.now;
     t->irq_enabled_in_handler[t->fire_count] = _sim.irq_enabled;
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_is_active(&t->timer, &t->active_in_handler[t->fire_count]));
     t->fire_count += 1u;
 
 #ifdef APP_TIMER_STATS_ENABLE
@@ -857,6 +859,52 @@ void test_repeating_skips_missed_periods(void)
 }
 
 
+// A repeating timer is active until it is stopped, including while its own handler is running
+void test_repeating_is_active_in_own_handler(void)
+{
+    _init();
+    test_timer_t a;
+    bool active = false;
+    _create(&a, APP_TIMER_TYPE_REPEATING);
+
+    _start(&a, 100u);
+    _sim_run_until(250u);
+
+    TEST_ASSERT_EQUAL_UINT32(2u, a.fire_count);
+    TEST_ASSERT_TRUE(a.active_in_handler[0]);
+    TEST_ASSERT_TRUE(a.active_in_handler[1]);
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_is_active(&a.timer, &active));
+    TEST_ASSERT_TRUE(active);
+
+    // Stopped by its own handler
+    a.stop_in_handler = true;
+    _sim_run_until(1000u);
+
+    TEST_ASSERT_EQUAL_UINT32(3u, a.fire_count);
+    TEST_ASSERT_TRUE(a.active_in_handler[2]);
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_is_active(&a.timer, &active));
+    TEST_ASSERT_FALSE(active);
+}
+
+
+// A single-shot timer is not active once it has expired, including while its own handler is running
+void test_single_shot_not_active_in_own_handler(void)
+{
+    _init();
+    test_timer_t a;
+    bool active = true;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+
+    _start(&a, 100u);
+    _sim_run_until(250u);
+
+    TEST_ASSERT_EQUAL_UINT32(1u, a.fire_count);
+    TEST_ASSERT_FALSE(a.active_in_handler[0]);
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_is_active(&a.timer, &active));
+    TEST_ASSERT_FALSE(active);
+}
+
+
 // Interrupts are enabled in timer handlers only with APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER
 void test_interrupts_in_handler(void)
 {
@@ -1279,6 +1327,33 @@ void test_stats_null_param(void)
 }
 
 
+/* An interrupt that arrives while app_timer_stats is collecting the stats has to wait until it is
+ * done, so all the values are from before the interrupt */
+void test_stats_interrupted(void)
+{
+    _init();
+    test_timer_t a, b;
+    app_timer_stats_t stats;
+    _create(&a, APP_TIMER_TYPE_SINGLE_SHOT);
+    _create(&b, APP_TIMER_TYPE_SINGLE_SHOT);
+    _isr_timer = &b;
+
+    _start(&a, 100u);
+    _sim.other_isr = _isr_start_timer;
+
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&stats));
+    TEST_ASSERT_NULL_MESSAGE(_sim.other_isr, "interrupts were not disabled and enabled again");
+    TEST_ASSERT_TRUE(_sim.irq_enabled);
+    TEST_ASSERT_EQUAL_UINT32(1u, stats.num_timers);
+    TEST_ASSERT_EQUAL_UINT32(1u, stats.num_timers_high_watermark);
+    TEST_ASSERT_EQUAL_PTR(&a.timer, stats.next_active_timer);
+
+    TEST_ASSERT_EQUAL(APP_TIMER_OK, app_timer_stats(&stats));
+    TEST_ASSERT_EQUAL_UINT32(2u, stats.num_timers);
+    TEST_ASSERT_EQUAL_PTR(&b.timer, stats.next_active_timer);
+}
+
+
 // num_timers, num_timers_high_watermark and next_active_timer follow timers starting, expiring and stopping
 void test_stats_num_timers(void)
 {
@@ -1380,6 +1455,8 @@ int main(void)
     RUN_TEST(test_period_shorter_than_one_count_repeating);
     RUN_TEST(test_repeating_no_drift_when_overdue);
     RUN_TEST(test_repeating_skips_missed_periods);
+    RUN_TEST(test_repeating_is_active_in_own_handler);
+    RUN_TEST(test_single_shot_not_active_in_own_handler);
     RUN_TEST(test_interrupts_in_handler);
 
 #if !defined(APP_TIMER_FREERUNNING_COUNTER) && !defined(APP_TIMER_CONTINUOUS_COUNTER)
@@ -1414,6 +1491,7 @@ int main(void)
 
 #ifdef APP_TIMER_STATS_ENABLE
     RUN_TEST(test_stats_null_param);
+    RUN_TEST(test_stats_interrupted);
     RUN_TEST(test_stats_num_timers);
     RUN_TEST(test_stats_timer_stopped_in_own_handler);
 #endif

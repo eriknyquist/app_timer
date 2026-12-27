@@ -849,11 +849,15 @@ app_timer_error_e app_timer_is_active(app_timer_t *timer, bool *is_active)
         return APP_TIMER_NULL_PARAM;
     }
 
-    // Read timer state
-    _timer_state_e state = (_timer_state_e) ((timer->flags & FLAGS_STATE_MASK) >> FLAGS_STATE_POS);
+    // Read flags only once, so that timer state and type are consistent if an interrupt changes them
+    uint8_t flags = timer->flags;
+    _timer_state_e state = (_timer_state_e) ((flags & FLAGS_STATE_MASK) >> FLAGS_STATE_POS);
+    app_timer_type_e type = (app_timer_type_e) ((flags & FLAGS_TYPE_MASK) >> FLAGS_TYPE_POS);
 
-    // Report true if timer is in active state
-    *is_active = (TIMER_STATE_ACTIVE == state);
+    /* A repeating timer is only in the expired state while its own handler is running, and
+     * will be re-started after that unless the handler stops it, so it is still active */
+    *is_active = (TIMER_STATE_ACTIVE == state) ||
+                 ((TIMER_STATE_EXPIRED == state) && (APP_TIMER_TYPE_REPEATING == type));
 
     return APP_TIMER_OK;
 }
@@ -876,11 +880,17 @@ app_timer_error_e app_timer_stats(app_timer_stats_t *stats)
         return APP_TIMER_NULL_PARAM;
     }
 
+    // Disable interrupts, so that all the values are from the same point in time
+    app_timer_int_status_t int_status = 0u;
+    _hw_model->set_interrupts_enabled(false, &int_status);
+
     _stats.running_timer_count = _running_timer_count;
     _stats.inside_target_count_reached = _inside_target_count_reached;
     _stats.next_active_timer = _active_timers.head;
 
     *stats = _stats;
+
+    _hw_model->set_interrupts_enabled(true, &int_status);
 
     return APP_TIMER_OK;
 }

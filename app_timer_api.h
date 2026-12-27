@@ -281,8 +281,8 @@ typedef struct
      *                    this value to save the interrupt status when disabling interrupts, and
      *                    restore it when enabling them. You should do this if app_timer functions
      *                    may be called with interrupts already disabled (this includes calling
-     *                    #app_timer_start or #app_timer_stop in a timer handler), otherwise
-     *                    interrupts will be enabled too early.
+     *                    #app_timer_start, #app_timer_stop or #app_timer_stats in a timer handler),
+     *                    otherwise interrupts will be enabled too early.
      */
     void (*set_interrupts_enabled)(bool enabled, app_timer_int_status_t *int_status);
 
@@ -329,6 +329,10 @@ void app_timer_target_count_reached(void);
  * Initialize a timer instance. Must be called at least once before a timer can be
  * started with #app_timer_start.
  *
+ * Must not be called on a timer that is active (stop it with #app_timer_stop first), except in the
+ * timer's own handler. This is not checked, because a new timer instance may be uninitialized
+ * memory; doing it will prevent other active timers from expiring.
+ *
  * @param timer    Pointer to timer instance to initialize
  * @param handler  Handler to run on timer expiry. The handler will be called by 'app_timer_target_count_reached'.
  *                 The handler should return as quickly as possible; If the handler takes longer than
@@ -349,7 +353,7 @@ app_timer_error_e app_timer_create(app_timer_t *timer, app_timer_handler_t handl
  * handler passed to #app_timer_create will be invoked when the timer expires.
  *
  * Calling #app_timer_start on a timer that has already been started will have no effect
- * on the timer.
+ * on the timer, except in the timer's own handler, where it re-starts the timer with the new period.
  *
  * @param timer          Pointer to timer instance to start. Must have already been
  *                       initialized by #app_timer_create).
