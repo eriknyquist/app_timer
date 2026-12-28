@@ -1,11 +1,11 @@
 # Hardware-agnostic application timer layer in C
 
-This is an "application timers" implementation in C, allowing you to use a single
+`app_timer` is a virtual timers implementation in C, allowing you to use a single
 timer/counter source to drive an arbitrary number of timed events. `app_timer` provides
 a flexible abstraction for the timer/counter source used to measure time (referred to as
 the "hardware model"). Whether your source of time is a timer interrupt in an embedded system,
 or a read-only monotonic counter that cannot generate interrupts, or something else entirely,
-you can write a hardware model that will allow app_timer to work with it.
+you can write a hardware model that will allow `app_timer` to work with it.
 
 If you are writing C or C++ for an embedded device that has a timer/counter peripheral that can
 be configured to generate an interrupt when a certain count value is reached, and you would
