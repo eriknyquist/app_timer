@@ -1,0 +1,23 @@
+name: Unit tests
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v6
+        with:
+          submodules: true  # unit_test/unity
+
+      - name: Build and run unit tests
+        run: make
+        working-directory: unit_test
