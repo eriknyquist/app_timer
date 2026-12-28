@@ -1,1 +1,3 @@
 unit_test/build/*
+pdf_build/
+.claude-tmp/*
