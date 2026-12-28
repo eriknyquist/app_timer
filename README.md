@@ -1,4 +1,4 @@
-# Hardware-agnostic application timer layer in C
+# Hardware-agnostic virtual timers in C
 
 `app_timer` is a virtual timers implementation in C, allowing you to use a single
 timer/counter source to drive an arbitrary number of timed events. `app_timer` provides
