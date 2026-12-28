@@ -5,7 +5,7 @@
 <meta http-equiv="X-UA-Compatible" content="IE=9"/>
 <meta name="generator" content="Doxygen 1.9.1"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>app_timer v1.0.0: app_timer_api.h File Reference</title>
+<title>app_timer v1.0.1: app_timer_api.h File Reference</title>
 <link href="tabs.css" rel="stylesheet" type="text/css"/>
 <script type="text/javascript" src="jquery.js"></script>
 <script type="text/javascript" src="dynsections.js"></script>
@@ -23,7 +23,7 @@
  <tbody>
  <tr style="height: 56px;">
   <td id="projectalign" style="padding-left: 0.5em;">
-   <div id="projectname">app_timer v1.0.0
+   <div id="projectname">app_timer v1.0.1
    </div>
    <div id="projectbrief">Friendly, lightweight, hardware-agnostic timer abstraction layer in C. Use a single timer/counter source to drive many timed events.</div>
   </td>
@@ -302,8 +302,8 @@ Functions</h2></td></tr>
       </table>
 </div><div class="memdoc">
 <p>Datatype used to represent a running counter that tracks total elapsed time since one or more active timers have been running continuously.</p>
-<p>You should pick this according to the expected lifetime of your system. Let's say, for example, that you are using a counter driven by a 32KHz clock; this would mean using uint32_t for the running counter allows the app_timer module to have timers running continuously for up to 2^32(-1) ticks, before the running counter overflows. 2^32(-1) ticks at 32KHz is about 36 hours. Using uint64_t for the running counter, so 2^64(-1) ticks before overflow, with the same setup would get you over a million years before overflow.</p>
-<p>This running counter also gets reset to 0 when there are no active timers, so the overflow condition will only occur when there have been one or more active timers continuously for the maximum number of ticks. </p>
+<p>You should pick this according to the longest timer period you need, which is 31/32 of the maximum value of this type, in counts. Let's say, for example, that you are using a counter driven by a 32KHz clock; using uint32_t for the running counter allows timer periods of up to about 36 hours, and uint64_t allows over a million years.</p>
+<p>This does not limit how long timers can be running for; the running counter wrapping around to 0 while there are active timers is handled. </p>
 
 </div>
 </div>
@@ -365,7 +365,7 @@ Functions</h2></td></tr>
 <table class="fieldtable">
 <tr><th colspan="2">Enumerator</th></tr><tr><td class="fieldname"><a id="af8953ad70955672ff44108dea2b1f3d2a216cff6a5239248417986dc38a15a223"></a>APP_TIMER_TYPE_SINGLE_SHOT&#160;</td><td class="fielddoc"><p>Timer expires once, no reloading. </p>
 </td></tr>
-<tr><td class="fieldname"><a id="af8953ad70955672ff44108dea2b1f3d2ab762f985b9fc40fc5eff4b71b1725a8e"></a>APP_TIMER_TYPE_REPEATING&#160;</td><td class="fielddoc"><p>Continue reloading the timer on expiry, until stopped. </p>
+<tr><td class="fieldname"><a id="af8953ad70955672ff44108dea2b1f3d2ab762f985b9fc40fc5eff4b71b1725a8e"></a>APP_TIMER_TYPE_REPEATING&#160;</td><td class="fielddoc"><p>Continue reloading the timer on expiry, until stopped. Each expiry is due a whole number of periods after the timer was started, even if previous expiries were handled late. If a timer is more than a whole period late, the handler runs once, and the missed expiries are skipped. </p>
 </td></tr>
 </table>
 
@@ -404,6 +404,7 @@ Functions</h2></td></tr>
       </table>
 </div><div class="memdoc">
 <p>Initialize a timer instance. Must be called at least once before a timer can be started with <a class="el" href="app__timer__api_8h.html#a81e4d171a0eb090eb495244c38e4c02a">app_timer_start</a>.</p>
+<p>Must not be called on a timer that is active (stop it with <a class="el" href="app__timer__api_8h.html#a9c8442792fcb23f3b0067018cb7f3b24">app_timer_stop</a> first), except in the timer's own handler. This is not checked, because a new timer instance may be uninitialized memory; doing it will prevent other active timers from expiring.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramname">timer</td><td>Pointer to timer instance to initialize </td></tr>
@@ -515,11 +516,11 @@ Functions</h2></td></tr>
       </table>
 </div><div class="memdoc">
 <p>Start a timer. The timer instance provided must have already been initialized by <a class="el" href="app__timer__api_8h.html#a21363e6b6584d80911b6a1ef1f5ed80e">app_timer_create</a>, and the memory holding the timer instance must remain accessible throughout the lifetime of the timer (don't put an app_timer_t on the stack). The handler passed to <a class="el" href="app__timer__api_8h.html#a21363e6b6584d80911b6a1ef1f5ed80e">app_timer_create</a> will be invoked when the timer expires.</p>
-<p>Calling <a class="el" href="app__timer__api_8h.html#a81e4d171a0eb090eb495244c38e4c02a">app_timer_start</a> on a timer that has already been started will have no effect on the timer.</p>
+<p>Calling <a class="el" href="app__timer__api_8h.html#a81e4d171a0eb090eb495244c38e4c02a">app_timer_start</a> on a timer that has already been started will have no effect on the timer, except in the timer's own handler, where it re-starts the timer with the new period.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramname">timer</td><td>Pointer to timer instance to start. Must have already been initialized by <a class="el" href="app__timer__api_8h.html#a21363e6b6584d80911b6a1ef1f5ed80e">app_timer_create</a>). </td></tr>
-    <tr><td class="paramname">time_from_now</td><td>Timer expiration time, relative to now, in units determined by the hardware model in use (the units_to_timer_ticks function in the hardware model is responsible for converting this value to timer/counter ticks).</td></tr>
+    <tr><td class="paramname">time_from_now</td><td>Timer expiration time, relative to now, in units determined by the hardware model in use (the units_to_timer_ticks function in the hardware model is responsible for converting this value to timer/counter ticks). <a class="el" href="app__timer__api_8h.html#a9660aa6bdca4f5ef286b464d1f2b50dfa741a46c54ef8bf11b38579cb4128a476" title="Invalid data passed as parameter.">APP_TIMER_INVALID_PARAM</a> is returned if this is 0, or if it converts to more than 31/32 of the maximum value of <a class="el" href="app__timer__api_8h.html#ae0627b160f97a66f7b72bc2227774504">app_timer_running_count_t</a>. If this is not 0, but converts to 0 counts, then 1 count is used. </td></tr>
     <tr><td class="paramname">context</td><td>Optional pointer to pass to handler function when it is called.</td></tr>
   </table>
   </dd>
@@ -595,7 +596,8 @@ Functions</h2></td></tr>
         </tr>
       </table>
 </div><div class="memdoc">
-<p>This function must be called whenever the timer/counter period set by the last call to set_timer_period_counts (in the hardware model) has elapsed. For example, If you are implementing an interrupt-driven app_timer layer, you probably want to call this function inside the interrupt handler for expiration of the timer/counter peripheral you are using. </p>
+<p>This function must be called whenever the timer/counter period set by the last call to set_timer_period_counts (in the hardware model) has elapsed. For example, If you are implementing an interrupt-driven app_timer layer, you probably want to call this function inside the interrupt handler for expiration of the timer/counter peripheral you are using.</p>
+<p>If that interrupt handler can be interrupted by a higher-priority one that calls <a class="el" href="app__timer__api_8h.html#a81e4d171a0eb090eb495244c38e4c02a">app_timer_start</a> or <a class="el" href="app__timer__api_8h.html#a9c8442792fcb23f3b0067018cb7f3b24">app_timer_stop</a>, then a new period may be set after the interrupt handler was entered, but before it calls this function. This is handled if APP_TIMER_FREERUNNING_COUNTER or APP_TIMER_CONTINUOUS_COUNTER is defined. Otherwise, it can't be detected, and may cause timers to expire early, so the higher-priority interrupts must be prevented from doing that. </p>
 
 </div>
 </div>

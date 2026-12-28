@@ -5,7 +5,7 @@
 <meta http-equiv="X-UA-Compatible" content="IE=9"/>
 <meta name="generator" content="Doxygen 1.9.1"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>app_timer v1.0.0: app_timer_hw_model_t Struct Reference</title>
+<title>app_timer v1.0.1: app_timer_hw_model_t Struct Reference</title>
 <link href="tabs.css" rel="stylesheet" type="text/css"/>
 <script type="text/javascript" src="jquery.js"></script>
 <script type="text/javascript" src="dynsections.js"></script>
@@ -23,7 +23,7 @@
  <tbody>
  <tr style="height: 56px;">
   <td id="projectalign" style="padding-left: 0.5em;">
-   <div id="projectname">app_timer v1.0.0
+   <div id="projectname">app_timer v1.0.1
    </div>
    <div id="projectbrief">Friendly, lightweight, hardware-agnostic timer abstraction layer in C. Use a single timer/counter source to drive many timed events.</div>
   </td>
@@ -136,6 +136,8 @@ Data Fields</h2></td></tr>
       </table>
 </div><div class="memdoc">
 <p>Read the current hardware timer/counter counts. The counter must count up from 0 to <a class="el" href="structapp__timer__hw__model__t.html#a0cab83801273c89ecddf71d15efddffb">max_count</a>, and then wrap around to 0.</p>
+<p>If the counter resets when it reaches the target count, then this function must add the period that elapsed for as long as the interrupt is pending, so that the value doesn't go back to 0 until a new period is set. Otherwise, that period is lost if a timer is started or stopped in the meantime, and timers may expire early or late by that much (see "Counters
+that reset at the target count" in README.md).</p>
 <dl class="section return"><dt>Returns</dt><dd>Current hardware timer/counter counts </dd></dl>
 
 </div>
@@ -155,7 +157,7 @@ Data Fields</h2></td></tr>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramname">enabled</td><td>If true, enable interrupts. If false, disable interrupts. This function should disable/enable whatever interrupts are necessary to protect access to the list of active timers, and that really depends on your specific system setup; 'app_timer_start', 'app_timer_stop' and 'app_timer_target_count_reached' all modify the list of active timers, and if you only ever call these functions in the same context (e.g. an ISR which is always the same priority), then you may not need to disable any interrupts here at all. Conversely, if you call 'app_timer_target_count_reached' in the lowest-priority interrupt context, and 'app_timer_start'/'app_timer_stop' in higher-priority interrupt contexts, then you might need to disable all the higher-priority interrupts, or perhaps just all interrupts entirely.</td></tr>
-    <tr><td class="paramname">int_status</td><td>Pointer to interrupt status value. This is guaranteed to point to the same location for both the 'enable' and 'disable' calls for any one instance where interrupts are disabled to protect access to the list of active timer instances. You may want to use this value, for example, to save/restore interrupt status. </td></tr>
+    <tr><td class="paramname">int_status</td><td>Pointer to interrupt status value. This is guaranteed to point to the same location for both the 'enable' and 'disable' calls for any one instance where interrupts are disabled to protect access to the list of active timer instances. Every 'enable' call is preceded by a 'disable' call with the same location, so you can use this value to save the interrupt status when disabling interrupts, and restore it when enabling them. You should do this if app_timer functions may be called with interrupts already disabled (this includes calling <a class="el" href="app__timer__api_8h.html#a81e4d171a0eb090eb495244c38e4c02a">app_timer_start</a>, <a class="el" href="app__timer__api_8h.html#a9c8442792fcb23f3b0067018cb7f3b24">app_timer_stop</a> or <a class="el" href="app__timer__api_8h.html#ad3108dd5d25d3af0a8815820347f6f41">app_timer_stats</a> in a timer handler), otherwise interrupts will be enabled too early. </td></tr>
   </table>
   </dd>
 </dl>
@@ -175,6 +177,7 @@ Data Fields</h2></td></tr>
 </div><div class="memdoc">
 <p>Configure the hardware timer/counter to generate an interrupt after a specific number of counts</p>
 <p>By default, this function may reset the counter value. If APP_TIMER_CONTINUOUS_COUNTER is defined, it must not: the counter must keep counting through this call (and through <a class="el" href="structapp__timer__hw__model__t.html#acfe735bcb8a6c0c1ac1d6a8a25173dd6">set_timer_running</a>), and the interrupt must be generated #counts counts after this call. That allows app_timer to keep track of time without losing any counts when the period is changed (see "Continuous counter" in README.md).</p>
+<p>If an interrupt for the previous period is pending (generated, but not handled yet), this function must clear it. Otherwise, <a class="el" href="app__timer__api_8h.html#a05716079fa67192c4ac77a9092c58860">app_timer_target_count_reached</a> will be called too soon for the new period, and timers may expire early.</p>
 <dl class="params"><dt>Parameters</dt><dd>
   <table class="params">
     <tr><td class="paramname">counts</td><td>Number of counts after which a timer interrupt should be generated (this will always be &gt;= 1 and &lt;= <a class="el" href="structapp__timer__hw__model__t.html#a0cab83801273c89ecddf71d15efddffb">max_count</a>) </td></tr>

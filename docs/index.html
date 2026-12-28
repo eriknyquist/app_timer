@@ -5,7 +5,7 @@
 <meta http-equiv="X-UA-Compatible" content="IE=9"/>
 <meta name="generator" content="Doxygen 1.9.1"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>app_timer v1.0.0: Hardware-agnostic application timer layer in C</title>
+<title>app_timer v1.0.1: Hardware-agnostic virtual timers in C</title>
 <link href="tabs.css" rel="stylesheet" type="text/css"/>
 <script type="text/javascript" src="jquery.js"></script>
 <script type="text/javascript" src="dynsections.js"></script>
@@ -23,7 +23,7 @@
  <tbody>
  <tr style="height: 56px;">
   <td id="projectalign" style="padding-left: 0.5em;">
-   <div id="projectname">app_timer v1.0.0
+   <div id="projectname">app_timer v1.0.1
    </div>
    <div id="projectbrief">Friendly, lightweight, hardware-agnostic timer abstraction layer in C. Use a single timer/counter source to drive many timed events.</div>
   </td>
@@ -65,10 +65,10 @@ $(function() {
 
 <div class="PageDoc"><div class="header">
   <div class="headertitle">
-<div class="title">Hardware-agnostic application timer layer in C </div>  </div>
+<div class="title">Hardware-agnostic virtual timers in C </div>  </div>
 </div><!--header-->
 <div class="contents">
-<div class="textblock"><p><a class="anchor" id="md_README"></a> This is an "application timers" implementation in C, allowing you to use a single timer/counter source to drive an arbitrary number of timed events. <code>app_timer</code> provides a flexible abstraction for the timer/counter source used to measure time (referred to as the "hardware model"). Whether your source of time is a timer interrupt in an embedded system, or a read-only monotonic counter that cannot generate interrupts, or something else entirely, you can write a hardware model that will allow app_timer to work with it.</p>
+<div class="textblock"><p><a class="anchor" id="md_README"></a> <code>app_timer</code> is a virtual timers implementation in C, allowing you to use a single timer/counter source to drive an arbitrary number of timed events. <code>app_timer</code> provides a flexible abstraction for the timer/counter source used to measure time (referred to as the "hardware model"). Whether your source of time is a timer interrupt in an embedded system, or a read-only monotonic counter that cannot generate interrupts, or something else entirely, you can write a hardware model that will allow <code>app_timer</code> to work with it.</p>
 <p>If you are writing C or C++ for an embedded device that has a timer/counter peripheral that can be configured to generate an interrupt when a certain count value is reached, and you would like to implement an application timer layer driven by those interrupts, then this module might be useful to you.</p>
 <p>If you are writing a desktop application in C or C++, and you don't have any hardware timer interrupts but you would like to implement an application timer layer driven by a polling loop, then this module might also be useful to you.</p>
 <p>It's the same idea as the "app_timer" library provided by Nordic's nRf5 SDK, except with an abstraction layer for the actual timer/counter hardware, so that it can be easily ported to other projects or embedded systems.</p>
@@ -109,6 +109,32 @@ Choosing a counter option</h2>
 </table>
 <p>Despite its name, <code>APP_TIMER_FREERUNNING_COUNTER</code> does <em>not</em> require a counter that is never reset; only <code>APP_TIMER_CONTINUOUS_COUNTER</code> does. If your counter is never reset or stopped when a new period is set, use <code>APP_TIMER_CONTINUOUS_COUNTER</code> (which implies <code>APP_TIMER_FREERUNNING_COUNTER</code>). If it keeps counting past the target count, but is reset when a new period is set, use <code>APP_TIMER_FREERUNNING_COUNTER</code>. Otherwise, use neither.</p>
 <h2><a class="anchor" id="autotoc_md5"></a>
+Counters that reset at the target count</h2>
+<p>Some counters reset to 0 when they reach the target count (e.g. a timer in "auto-reload" or "CTC" mode). This works with the default options, but if a timer is started or stopped after the counter was reset, and before <code>app_timer_target_count_reached</code> runs, then <code>app_timer</code> must still be able to see that the period has elapsed. So, while the interrupt is pending, <code>hw_model-&gt;read_timer_counts</code> must add the period to the counter value (and not return more than <code>hw_model-&gt;max_count</code>):</p>
+<div class="fragment"><div class="line"><span class="keyword">static</span> <a class="code" href="app__timer__api_8h.html#a388fe7f390d71acaf6a33ce4009d2bd0">app_timer_count_t</a> _period = 0u;</div>
+<div class="line"> </div>
+<div class="line"><span class="keyword">static</span> <span class="keywordtype">void</span> _set_timer_period_counts(<a class="code" href="app__timer__api_8h.html#a388fe7f390d71acaf6a33ce4009d2bd0">app_timer_count_t</a> counts)</div>
+<div class="line">{</div>
+<div class="line">    <span class="comment">// Set the target count, reset the counter, and clear the pending interrupt flag here</span></div>
+<div class="line">    _period = counts;</div>
+<div class="line">}</div>
+<div class="line"> </div>
+<div class="line"><span class="keyword">static</span> <a class="code" href="app__timer__api_8h.html#a388fe7f390d71acaf6a33ce4009d2bd0">app_timer_count_t</a> _read_timer_counts(<span class="keywordtype">void</span>)</div>
+<div class="line">{</div>
+<div class="line">    uint32_t count = TIMER_COUNT;</div>
+<div class="line"> </div>
+<div class="line">    <span class="keywordflow">if</span> (TIMER_INTERRUPT_PENDING)</div>
+<div class="line">    {</div>
+<div class="line">        <span class="comment">// Read the counter again, it may have been reset after it was read the first time</span></div>
+<div class="line">        count = ((uint32_t) _period) + TIMER_COUNT;</div>
+<div class="line">    }</div>
+<div class="line"> </div>
+<div class="line">    <span class="keywordflow">return</span> (<a class="code" href="app__timer__api_8h.html#a388fe7f390d71acaf6a33ce4009d2bd0">app_timer_count_t</a>) ((count &gt; MAX_COUNT) ? MAX_COUNT : count);</div>
+<div class="line">}</div>
+<div class="ttc" id="aapp__timer__api_8h_html_a388fe7f390d71acaf6a33ce4009d2bd0"><div class="ttname"><a href="app__timer__api_8h.html#a388fe7f390d71acaf6a33ce4009d2bd0">app_timer_count_t</a></div><div class="ttdeci">uint32_t app_timer_count_t</div><div class="ttdef"><b>Definition:</b> app_timer_api.h:104</div></div>
+</div><!-- fragment --><p><code>TIMER_COUNT</code>, <code>TIMER_INTERRUPT_PENDING</code> and <code>MAX_COUNT</code> depend on your hardware. If you can choose, let <code>_set_timer_period_counts</code> clear the pending flag, instead of clearing it in the interrupt handler; <code>app_timer_target_count_reached</code> always sets a new period before it runs any timer handlers. If the hardware clears the flag when the interrupt handler is entered, then a higher-priority interrupt that starts or stops a timer at that point can still cause the period to be lost.</p>
+<p>This isn't needed if the counter keeps its value, or keeps counting, when it reaches the target count.</p>
+<h2><a class="anchor" id="autotoc_md6"></a>
 Optimize for freerunning counter</h2>
 <p>By default, <code>app_timer</code> assumes that the counter stops counting and/or resets when the target count is reached, so when a timer expires, it adds the period that was set to its notion of elapsed time. Any time between the target count being reached and <code>app_timer_target_count_reached</code> running (e.g. interrupt latency) is not counted, and is lost.</p>
 <p>If the counter you are using continues to count normally once the target count is reached, you can enable the following option, and <code>app_timer</code> will instead read the counter when a timer expires, so that the time until <code>app_timer_target_count_reached</code> runs is also counted.</p>
@@ -119,13 +145,13 @@ Optimize for freerunning counter</h2>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><code>APP_TIMER_FREERUNNING_COUNTER</code>   </td><td class="markdownTableBodyNone">Time between the target count and the expiry handling is counted   </td></tr>
 </table>
-<h2><a class="anchor" id="autotoc_md6"></a>
+<h2><a class="anchor" id="autotoc_md7"></a>
 Continuous counter</h2>
 <p>By default, <code>hw_model-&gt;set_timer_period_counts</code> is allowed to reset the counter, which means <code>app_timer</code> loses a few counts every time it changes the period (see "Features / limitations"). If your counter keeps counting through <code>hw_model-&gt;set_timer_period_counts</code>, without being reset or stopped (e.g. a free-running counter with a compare-match interrupt, where setting a new period just sets the compare value to the current count plus the period), then you can enable the following option, and <code>app_timer</code> will keep track of time without losing any counts, so timers don't get later over time.</p>
 <p>This is a stronger requirement than <code>APP_TIMER_FREERUNNING_COUNTER</code> (see <a href="#choosing-a-counter-option">Choosing a counter option</a>): that option only requires the counter to keep counting past the target count, and still allows it to be reset when a new period is set, so some time is still lost; this option requires that the counter is never reset, so the counter value <code>app_timer</code> last read stays valid, and no time is lost.</p>
 <p>With this option, the hardware model must meet these requirements:</p>
 <ul>
-<li><code>hw_model-&gt;set_timer_period_counts(counts)</code> generates the interrupt <code>counts</code> counts after it is called, <em>without</em> changing the counter value.</li>
+<li><code>hw_model-&gt;set_timer_period_counts(counts)</code> generates the interrupt <code>counts</code> counts after it is called, <em>without</em> changing the counter value. (As with any hardware model, it must also clear an interrupt that is still pending from the previous period.)</li>
 <li><code>hw_model-&gt;set_timer_running</code> only enables/disables the interrupt (or, if it does stop the counter, it doesn't change the counter value).</li>
 <li><code>hw_model-&gt;read_timer_counts</code> returns the counter value, which counts from 0 up to <code>hw_model-&gt;max_count</code>, and then wraps back around to 0.</li>
 </ul>
@@ -136,7 +162,7 @@ Continuous counter</h2>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><code>APP_TIMER_CONTINUOUS_COUNTER</code>   </td><td class="markdownTableBodyNone">No counts are lost when the period is changed (no drift)   </td></tr>
 </table>
-<h2><a class="anchor" id="autotoc_md7"></a>
+<h2><a class="anchor" id="autotoc_md8"></a>
 Enable app_timer_stats function</h2>
 <p>Enables various runtime information to be collected via the <code>app_timer_stats</code> function. See <code><a class="el" href="structapp__timer__stats__t.html">app_timer_stats_t</a></code> struct definition in <code><a class="el" href="app__timer__api_8h.html" title="Implements &quot;application timers&quot;, allowing an arbitrary number of timed events to be driven by a singl...">app_timer_api.h</a></code> for more details.</p>
 <p>Disabled by default.</p>
@@ -146,7 +172,7 @@ Enable app_timer_stats function</h2>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><code>APP_TIMER_STATS_ENABLE</code>   </td><td class="markdownTableBodyNone">Runtime info collection via <code>app_timer_stats</code> is enabled   </td></tr>
 </table>
-<h2><a class="anchor" id="autotoc_md8"></a>
+<h2><a class="anchor" id="autotoc_md9"></a>
 Re-configure counter without stopping &amp; restarting it</h2>
 <p>The default behaviour is to always stop the counter before setting a new period via <code>hw_model-&gt;set_timer_period_counts</code>, and then re-start the counter, like so:</p>
 <div class="fragment"><div class="line">hw_model-&gt;set_timer_running(<span class="keyword">false</span>);</div>
@@ -159,7 +185,7 @@ Re-configure counter without stopping &amp; restarting it</h2>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><code>APP_TIMER_RECONFIG_WITHOUT_STOPPING</code>   </td><td class="markdownTableBodyNone">Counter will not be stopped to set a new timer period with <code>hw_model-&gt;set_timer_period_counts</code>   </td></tr>
 </table>
-<h2><a class="anchor" id="autotoc_md9"></a>
+<h2><a class="anchor" id="autotoc_md10"></a>
 Enable interrupts when running timer handler functions</h2>
 <p><code>app_timer_target_count_reached</code> disables interrupts via the hardware model <code>set_interrupt_enabled</code> function, in order to protect access to the timer hardware and the list of active timers. By default, interrupts will be disabled the entire time that <code>app_timer_target_count_reached</code> is executing, including when timer handler functions are called. If you need interrupts to be functional when timer handler functions are called, you can define the following option;</p>
 <table class="markdownTable">
@@ -168,7 +194,7 @@ Enable interrupts when running timer handler functions</h2>
 <tr class="markdownTableRowOdd">
 <td class="markdownTableBodyNone"><code>APP_TIMER_ENABLE_INTERRUPTS_FOR_HANDLER</code>   </td><td class="markdownTableBodyNone"><code>app_timer_target_count_reached</code> will re-enable interrupts to run timer handler functions   </td></tr>
 </table>
-<h2><a class="anchor" id="autotoc_md10"></a>
+<h2><a class="anchor" id="autotoc_md11"></a>
 Datatype used for app_timer_period_t</h2>
 <p>Determines the datatype used to represent the period for a timer (e.g. the 'time_from_now' parameter passed to app_timer_start).</p>
 <p>For example, if you are using a hardware model that expects milliseconds for timer periods, and uint32_t is used for timer periods, then the max. timer period you can pass to app_timer_start is 2^32 milliseconds, or about 49 days.</p>
@@ -181,7 +207,7 @@ Datatype used for app_timer_period_t</h2>
 <tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><code>APP_TIMER_PERIOD_UINT64</code>   </td><td class="markdownTableBodyNone"><code>app_timer_period_t</code> is type <code>uint64_t</code>   </td></tr>
 </table>
-<h2><a class="anchor" id="autotoc_md11"></a>
+<h2><a class="anchor" id="autotoc_md12"></a>
 Datatype used for app_timer_count_t</h2>
 <p>Determines the datatype used to represent a count value for the underlying hardware counter. This should be set to a type that is large enough to hold the largest hardware counter value. For example, if using a 24-bit counter, uint32_t would be sufficient, but not uint16_t.</p>
 <p>Define one of the following options;</p>
@@ -193,11 +219,11 @@ Datatype used for app_timer_count_t</h2>
 <tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><code>APP_TIMER_COUNT_UINT32</code>   </td><td class="markdownTableBodyNone"><code>app_timer_count_t</code> is type <code>uint32_t</code> **(default)**   </td></tr>
 </table>
-<h2><a class="anchor" id="autotoc_md12"></a>
+<h2><a class="anchor" id="autotoc_md13"></a>
 Datatype used for app_timer_running_count_t</h2>
 <p>Determines the datatype used to represent a running counter that tracks total elapsed time since one or more active timers have been running continuously.</p>
-<p>You should pick this according to the expected lifetime of your system. Let's say, for example, that you are using a counter driven by a 32KHz clock; this would mean using uint32_t for the running counter allows the app_timer module to have timers running continuously for up to 2^32(-1) ticks, before the running counter overflows. 2^32(-1) ticks at 32KHz is about 36 hours. Using uint64_t for the running counter, so 2^64(-1) ticks before overflow, with the same setup would get you over a million years before overflow.</p>
-<p>This running counter also gets reset to 0 when there are no active timers, so the overflow condition will only occur when there have been one or more active timers continuously for the maximum number of ticks.</p>
+<p>You should pick this according to the longest timer period you need, which is 31/32 of the maximum value of this type, in counts (<code>app_timer_start</code> returns <code>APP_TIMER_INVALID_PARAM</code> for longer periods). Let's say, for example, that you are using a counter driven by a 32KHz clock; using uint32_t for the running counter allows timer periods of up to about 36 hours, and uint64_t allows over a million years.</p>
+<p>This does not limit how long timers can be running for; the running counter wrapping around to 0 while there are active timers is handled.</p>
 <p>Define one of the following options;</p>
 <table class="markdownTable">
 <tr class="markdownTableHead">
@@ -207,7 +233,7 @@ Datatype used for app_timer_running_count_t</h2>
 <tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><code>APP_TIMER_RUNNING_COUNT_UINT64</code>   </td><td class="markdownTableBodyNone"><code>app_timer_running_count_t</code> is type <code>uint64_t</code>   </td></tr>
 </table>
-<h2><a class="anchor" id="autotoc_md13"></a>
+<h2><a class="anchor" id="autotoc_md14"></a>
 Datatype used for app_timer_int_status_t</h2>
 <p>Determines the datatype used to represent the interrupt status passed to 'set_interrupts_enabled'.</p>
 <p>Define one of the following options;</p>
@@ -219,10 +245,10 @@ Datatype used for app_timer_int_status_t</h2>
 <tr class="markdownTableRowEven">
 <td class="markdownTableBodyNone"><code>APP_TIMER_INT_UINT64</code>   </td><td class="markdownTableBodyNone"><code>app_timer_int_status_t</code> is type <code>uint64_t</code>   </td></tr>
 </table>
-<h1><a class="anchor" id="autotoc_md14"></a>
+<h1><a class="anchor" id="autotoc_md15"></a>
 Included hardware model and example sketch for Arduino UNO</h1>
 <p>The <code>example_hw_models/arduino_uno/</code> directory contains an implementation of a hardware model for the Arduino UNO, and also an example Arduino sketch (.ino file) that uses two app timer instances.</p>
-<h2><a class="anchor" id="autotoc_md15"></a>
+<h2><a class="anchor" id="autotoc_md16"></a>
 Example sketch- app_timer_blinky.ino</h2>
 <div class="fragment"><div class="line"> </div>
 <div class="line"><span class="preprocessor">#include &quot;arduino_app_timer.h&quot;</span></div>
@@ -285,8 +311,8 @@ Example sketch- app_timer_blinky.ino</h2>
 <div class="line">}</div>
 <div class="ttc" id="aapp__timer__api_8h_html_a21363e6b6584d80911b6a1ef1f5ed80e"><div class="ttname"><a href="app__timer__api_8h.html#a21363e6b6584d80911b6a1ef1f5ed80e">app_timer_create</a></div><div class="ttdeci">app_timer_error_e app_timer_create(app_timer_t *timer, app_timer_handler_t handler, app_timer_type_e type)</div></div>
 <div class="ttc" id="aapp__timer__api_8h_html_a81e4d171a0eb090eb495244c38e4c02a"><div class="ttname"><a href="app__timer__api_8h.html#a81e4d171a0eb090eb495244c38e4c02a">app_timer_start</a></div><div class="ttdeci">app_timer_error_e app_timer_start(app_timer_t *timer, app_timer_period_t time_from_now, void *context)</div></div>
-<div class="ttc" id="aapp__timer__api_8h_html_af8953ad70955672ff44108dea2b1f3d2ab762f985b9fc40fc5eff4b71b1725a8e"><div class="ttname"><a href="app__timer__api_8h.html#af8953ad70955672ff44108dea2b1f3d2ab762f985b9fc40fc5eff4b71b1725a8e">APP_TIMER_TYPE_REPEATING</a></div><div class="ttdeci">@ APP_TIMER_TYPE_REPEATING</div><div class="ttdoc">Continue reloading the timer on expiry, until stopped.</div><div class="ttdef"><b>Definition:</b> app_timer_api.h:172</div></div>
-<div class="ttc" id="astruct__app__timer__t_html"><div class="ttname"><a href="struct__app__timer__t.html">_app_timer_t</a></div><div class="ttdef"><b>Definition:</b> app_timer_api.h:181</div></div>
+<div class="ttc" id="aapp__timer__api_8h_html_af8953ad70955672ff44108dea2b1f3d2ab762f985b9fc40fc5eff4b71b1725a8e"><div class="ttname"><a href="app__timer__api_8h.html#af8953ad70955672ff44108dea2b1f3d2ab762f985b9fc40fc5eff4b71b1725a8e">APP_TIMER_TYPE_REPEATING</a></div><div class="ttdeci">@ APP_TIMER_TYPE_REPEATING</div><div class="ttdef"><b>Definition:</b> app_timer_api.h:173</div></div>
+<div class="ttc" id="astruct__app__timer__t_html"><div class="ttname"><a href="struct__app__timer__t.html">_app_timer_t</a></div><div class="ttdef"><b>Definition:</b> app_timer_api.h:182</div></div>
 </div><!-- fragment --> </div></div><!-- PageDoc -->
 </div><!-- contents -->
 <!-- start footer part -->
